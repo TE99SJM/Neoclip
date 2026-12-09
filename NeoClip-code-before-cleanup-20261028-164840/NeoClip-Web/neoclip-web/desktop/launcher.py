@@ -302,7 +302,7 @@ def main(argv: list[str]) -> int:
             min_size=(820, 600), resizable=True, maximized=bool(settings.get("start_maximized")),
             background_color="#111111", text_select=True,
         )
-        api.window = window
+        api._window = window  # private: pywebview must not expose the native window to JS
         window.events.closing += api.on_closing
         if gui_selftest:
             threading.Timer(90, api.selftest_timeout).start()

@@ -44,7 +44,7 @@ class DesktopApi:
         self._backend = backend
         self._selftest_report = selftest_report
         self._lock = threading.Lock()
-        self.window = None
+        self._window = None
         self.restart_requested = False
         self.selftest_passed = False
 
@@ -98,14 +98,14 @@ class DesktopApi:
 
     # -------------------------------------------------------------- dialogs
     def choose_folder(self, current=""):
-        if self.window is None:
+        if self._window is None:
             return None
         import webview
         kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None)
         if kind is None:
             kind = getattr(webview, "FOLDER_DIALOG")
         start = current if current and Path(current).is_dir() else str(Path.home())
-        picked = self.window.create_file_dialog(kind, directory=start)
+        picked = self._window.create_file_dialog(kind, directory=start)
         if not picked:
             return None
         return str(picked[0] if isinstance(picked, (list, tuple)) else picked)
@@ -178,8 +178,8 @@ class DesktopApi:
 
     def _close_window(self):
         try:
-            if self.window is not None:
-                self.window.destroy()
+            if self._window is not None:
+                self._window.destroy()
         except Exception:
             log.exception("Could not close the window for restart")
 
@@ -198,7 +198,7 @@ class DesktopApi:
         if not self.render_active():
             return True
         try:
-            return bool(self.window.create_confirmation_dialog(
+            return bool(self._window.create_confirmation_dialog(
                 "NeoClip is rendering",
                 "Clips are still rendering. Closing NeoClip stops the render. Close anyway?"))
         except Exception:
