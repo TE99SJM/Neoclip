@@ -72,7 +72,6 @@ jobs:
           if (Test-Path $report) { Get-Content $report } else { Write-Host 'No self-test report was written' }
           if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
       - name: Window self-test (Settings tab in WebView2)
-        continue-on-error: true
         run: |
           $report = Join-Path $PWD 'gui-selftest.json'
           $env:NEOCLIP_HOME = Join-Path $env:RUNNER_TEMP 'neoclip-gui-home'
@@ -80,7 +79,7 @@ jobs:
           if (-not $p.WaitForExit(300000)) { $p.Kill(); throw 'GUI self-test timed out' }
           if (Test-Path $report) { Get-Content $report } else { Write-Host 'No GUI report was written' }
           $log = Join-Path $env:NEOCLIP_HOME 'logs/neoclip.log'
-          if (Test-Path $log) { Get-Content $log -Tail 60 }
+          if (Test-Path $log) { Get-Content $log -Tail 60; Copy-Item $log gui-selftest-log.txt }
           if ($p.ExitCode -ne 0) { throw "GUI self-test failed with exit code $($p.ExitCode)" }
       - name: Collect release files
         if: always()
@@ -88,7 +87,7 @@ jobs:
           New-Item -ItemType Directory -Force release | Out-Null
           if (Test-Path dist/Neoclip.exe) { Copy-Item dist/Neoclip.exe release/ }
           Copy-Item WINDOWS.md release/README-Windows.md
-          foreach ($f in 'selftest-report.txt', 'gui-selftest.json', 'pytest-windows.txt') { if (Test-Path $f) { Copy-Item $f release/ } }
+          foreach ($f in 'selftest-report.txt', 'gui-selftest.json', 'gui-selftest-log.txt', 'pytest-windows.txt') { if (Test-Path $f) { Copy-Item $f release/ } }
           Copy-Item app/web/vendor/hls.js-LICENSE.txt release/
           if (Test-Path ffmpeg-bin/FFMPEG-LICENSE.txt) { Copy-Item ffmpeg-bin/FFMPEG-LICENSE.txt release/ }
       - uses: actions/upload-artifact@v4

@@ -127,6 +127,16 @@ _cpu_last = None
 
 def _cpu_percent():
     global _cpu_last
+    if os.name == "nt":
+        from .platform_compat import windows_cpu_times
+        times = windows_cpu_times()
+        if times is None:
+            return None
+        idle, total = times
+        previous, _cpu_last = _cpu_last, (idle, total)
+        if previous is None or total == previous[1]:
+            return None
+        return round(100 * (1 - (idle - previous[0]) / (total - previous[1])), 1)
     try:
         with open("/proc/stat") as stream:
             parts = [int(x) for x in stream.readline().split()[1:8]]
@@ -140,6 +150,9 @@ def _cpu_percent():
 
 
 def _memory():
+    if os.name == "nt":
+        from .platform_compat import windows_memory
+        return windows_memory()
     result = {}
     try:
         with open("/proc/meminfo") as stream:
@@ -159,6 +172,10 @@ def _memory():
 
 
 def _ffmpeg_rss_mb():
+    if os.name == "nt":
+        from .platform_compat import windows_process_rss
+        found = windows_process_rss("ffmpeg.exe")
+        return (None, None) if found is None else (len(found), round(sum(found) / 1048576))
     total, count = 0, 0
     try:
         for entry in os.scandir("/proc"):

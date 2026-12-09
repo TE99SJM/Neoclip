@@ -93,7 +93,7 @@ class ContinuousProxyManager(PersistentProxyManager):
         if directory is None:
             return
         try:
-            text = (directory / "encoder.m3u8").read_text()
+            text = (directory / "encoder.m3u8").read_text(encoding="utf-8")
         except FileNotFoundError:
             return
         # FFmpeg publishes the playlist atomically, after closing each TS file.

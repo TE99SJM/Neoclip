@@ -51,5 +51,5 @@ def test_real_home_route_and_status_use_the_server_setting(tmp_path, monkeypatch
     assert client.get("/static/test-diagnostics.js").status_code == 200
     assert (
         "<!-- test-gui-diagnostics -->"
-        in (Path(main.WEB_ROOT) / "index.html").read_text()
+        in (Path(main.WEB_ROOT) / "index.html").read_text(encoding="utf-8")
     )

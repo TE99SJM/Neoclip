@@ -273,6 +273,17 @@ def run(report_path: str) -> int:
         final = _wait(rendered, 300, 1)
         report.check("Render finished", bool(final) and final.get("status") == "done",
                      json.dumps(final)[:400] if final else "timed out")
+        if final:
+            report.check("Source renamed to \"… clipped\" after the render",
+                         str(final.get("renamed_to", "")).endswith("Game film clipped.mp4")
+                         and not final.get("rename_warning")
+                         and (videos / "Week 1" / "Game film clipped.mp4").is_file(),
+                         final.get("rename_warning") or final.get("renamed_to", ""))
+        code, resources = api.call("GET", "/api/diagnostics/resources")
+        report.check("Resource diagnostics (memory, CPU, FFmpeg processes)",
+                     code == 200 and resources.get("mem_total_mb", 0) > 0
+                     and "app_rss_mb" in resources and "ffmpeg_processes" in resources,
+                     json.dumps(resources)[:300] if isinstance(resources, dict) else str(resources))
         outputs = sorted(clips.rglob("*.mp4"))
         report.note("Outputs: " + ", ".join(str(p.relative_to(clips)) for p in outputs))
         report.check("Three MP4 files written (2 clips + highlight reel)", len(outputs) == 3)

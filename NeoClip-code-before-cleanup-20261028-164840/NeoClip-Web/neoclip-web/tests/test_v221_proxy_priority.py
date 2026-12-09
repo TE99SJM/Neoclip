@@ -7,6 +7,7 @@ deterministic on a fast machine.
 
 import asyncio
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -46,7 +47,30 @@ async def wait_until(check, timeout=90):
 
 
 def process_state(pid):
+    if os.name == 'nt':
+        return windows_process_state(pid)
     return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+
+
+def windows_process_state(pid):
+    """'T' when the process uses no CPU time for 0.6 s (suspended), else 'R'."""
+    import ctypes
+    import time
+    from ctypes import wintypes
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+
+    def cpu():
+        times = [wintypes.FILETIME() for _ in range(4)]
+        kernel32.GetProcessTimes(wintypes.HANDLE(handle), *[ctypes.byref(t) for t in times])
+        return sum((t.dwHighDateTime << 32) | t.dwLowDateTime for t in times[2:])
+    try:
+        before = cpu()
+        time.sleep(0.6)
+        return 'R' if cpu() != before else 'T'
+    finally:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
 
 
 def messages(start):

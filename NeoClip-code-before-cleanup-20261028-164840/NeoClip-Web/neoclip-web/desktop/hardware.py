@@ -58,7 +58,7 @@ def _test(ffmpeg: str, encoder: str) -> tuple[bool, str]:
     lines = [line for line in out.strip().splitlines() if line.strip()]
     useful = [line for line in lines if "Nothing was written" not in line
               and "Conversion failed" not in line and "Error while" not in line]
-    detail = re.sub(r"^\[[^\]]*@ 0x[0-9a-f]+\]\s*", "", (useful or lines or [""])[0].strip())
+    detail = re.sub(r"^\[[^\]]*@ (?:0x)?[0-9a-fA-F]+\]\s*", "", (useful or lines or [""])[0].strip())
     return code == 0, ("No compatible device or driver found — " + detail)[:300] if detail else ""
 
 

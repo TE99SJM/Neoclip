@@ -23,7 +23,7 @@ class VideoMetadata:
         self.dirty = False
         self.save_lock = asyncio.Lock()
         try:
-            data = json.loads(cache_path.read_text())
+            data = json.loads(cache_path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and data.get("version") == 1:
                 self.cache = data.get("files", {})
                 if not isinstance(self.cache, dict):
@@ -187,7 +187,7 @@ class VideoMetadata:
     def _write(self, content):
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.cache_path.with_suffix(".tmp")
-        temporary.write_text(content)
+        temporary.write_text(content, encoding="utf-8")
         temporary.replace(self.cache_path)
 
     async def save(self):

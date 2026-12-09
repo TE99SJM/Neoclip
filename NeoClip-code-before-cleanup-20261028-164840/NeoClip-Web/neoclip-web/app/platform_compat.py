@@ -138,3 +138,104 @@ def configure_child_processes(ffmpeg_dir: str | None = None) -> None:
 
     subprocess.Popen.__init__ = patched
     _patched = True
+
+
+# ----------------------------------------------- Windows resource sampling
+def windows_cpu_times():
+    """(idle, total) system CPU time in 100 ns units, or None."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel),
+                                                 ctypes.byref(user)):
+        return None
+    value = lambda t: (t.dwHighDateTime << 32) | t.dwLowDateTime  # noqa: E731
+    return value(idle), value(kernel) + value(user)  # kernel time includes idle
+
+
+def _process_rss(handle) -> int | None:
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t) for name in (
+                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+    counters = Counters()
+    counters.cb = ctypes.sizeof(Counters)
+    psapi = ctypes.WinDLL("psapi")
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+    if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+        return int(counters.WorkingSetSize)
+    return None
+
+
+def windows_memory() -> dict:
+    """mem_used_mb / mem_total_mb / app_rss_mb like the Linux /proc sampler."""
+    if os.name != "nt":
+        return {}
+    import ctypes
+    from ctypes import wintypes
+
+    class Status(ctypes.Structure):
+        _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD)] + [
+            (name, ctypes.c_ulonglong) for name in (
+                "ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile",
+                "ullTotalVirtual", "ullAvailVirtual", "ullAvailExtendedVirtual")]
+    result = {}
+    status = Status()
+    status.dwLength = ctypes.sizeof(Status)
+    if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        result["mem_used_mb"] = round((status.ullTotalPhys - status.ullAvailPhys) / 1048576)
+        result["mem_total_mb"] = round(status.ullTotalPhys / 1048576)
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    rss = _process_rss(kernel32.GetCurrentProcess())
+    if rss is not None:
+        result["app_rss_mb"] = round(rss / 1048576)
+    return result
+
+
+def windows_process_rss(image_name: str) -> list[int] | None:
+    """Working-set bytes of every running process with this exe name."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not snapshot or snapshot == wintypes.HANDLE(-1).value:
+        return None
+    sizes = []
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        ok = kernel32.Process32FirstW(wintypes.HANDLE(snapshot), ctypes.byref(entry))
+        while ok:
+            if entry.szExeFile.lower() == image_name.lower():
+                handle = kernel32.OpenProcess(0x1000 | 0x0010, False, entry.th32ProcessID)
+                if handle:
+                    try:
+                        rss = _process_rss(handle)
+                        if rss is not None:
+                            sizes.append(rss)
+                    finally:
+                        kernel32.CloseHandle(handle)
+            ok = kernel32.Process32NextW(wintypes.HANDLE(snapshot), ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(wintypes.HANDLE(snapshot))
+    return sizes

@@ -58,6 +58,11 @@ def rename_noreplace(source, target, expected):
         raise VideoChangedError(
             "The source video changed; try again after its transfer finishes"
         )
+    if os.name == "nt":
+        # Windows MoveFileEx without MOVEFILE_REPLACE_EXISTING (what os.rename
+        # uses) refuses an existing destination atomically: never overwrites.
+        os.rename(source, target)
+        return
     # Linux renameat2 performs the destination-existence check atomically,
     # including on supported NAS mounts. Never fall back to overwriting rename.
     libc = ctypes.CDLL(None, use_errno=True)
@@ -154,7 +159,7 @@ class MediaRenamer:
     def recover(self):
         if not self.journal.exists():
             return
-        record = json.loads(self.journal.read_text())
+        record = json.loads(self.journal.read_text(encoding="utf-8"))
         old, new = self.root / record["old"], self.root / record["new"]
         if (
             new.exists()
@@ -243,7 +248,7 @@ class MediaRenamer:
                             if job["path"] == path and job["signature"] == signature
                         ]
                     temp = self.journal.with_suffix(".tmp")
-                    temp.write_text(json.dumps(record))
+                    temp.write_text(json.dumps(record), encoding="utf-8")
                     temp.replace(self.journal)
                     try:
                         await retry_transient(

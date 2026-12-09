@@ -231,7 +231,7 @@ class ProxyManager:
         # partial encode as complete, and never import old zero-based caches.
         for meta in self.root.glob("*/job.json"):
             try:
-                job = json.loads(meta.read_text())
+                job = json.loads(meta.read_text(encoding="utf-8"))
                 if (
                     re.fullmatch(r"[a-f0-9]{32}", job["id"])
                     and job["id"] == meta.parent.name
@@ -294,7 +294,7 @@ class ProxyManager:
         directory = self.directory(job)
         directory.mkdir(parents=True, exist_ok=True)
         tmp = directory / "job.tmp"
-        tmp.write_text(json.dumps(job, indent=2))
+        tmp.write_text(json.dumps(job, indent=2), encoding="utf-8")
         tmp.replace(directory / "job.json")
 
     def get(self, job_id):
@@ -307,7 +307,7 @@ class ProxyManager:
     def view(self, job):
         playlist = self.directory(job) / "index.m3u8"
         try:
-            text = playlist.read_text()
+            text = playlist.read_text(encoding="utf-8")
         except OSError:
             text = ""
         lengths = re.findall(r"^#EXTINF:([\d.]+)", text, re.M)
@@ -534,7 +534,7 @@ class ProxyManager:
                 raise HTTPException(
                     503, "Proxy is starting", headers={"Retry-After": "1"}
                 )
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             text = re.sub(
                 r"^(segment_\d+\.ts)$",
                 lambda m: f"segment/{m[1]}?id={quote(id)}",

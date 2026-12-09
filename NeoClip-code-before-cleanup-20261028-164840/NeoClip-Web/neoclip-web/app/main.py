@@ -673,7 +673,8 @@ async def render_reel(
         )
         listing = Path(temp) / "concat.txt"
         listing.write_text(
-            "".join("file '" + p.name.replace("'", "'\\''") + "'\n" for p in pieces)
+            "".join("file '" + p.name.replace("'", "'\\''") + "'\n" for p in pieces),
+            encoding="utf-8",
         )
         total_duration = sum(float(c["end_s"]) - float(c["start_s"]) for c in clips)
         if mixed:
@@ -846,7 +847,7 @@ async def render_job(
 @app.get("/", response_class=HTMLResponse)
 async def home() -> HTMLResponse:
     return HTMLResponse(
-        configure_gui_diagnostics((WEB_ROOT / "index.html").read_text()),
+        configure_gui_diagnostics((WEB_ROOT / "index.html").read_text(encoding="utf-8")),
         headers={"Cache-Control": "no-store"},
     )
 

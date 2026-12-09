@@ -30,7 +30,7 @@ class VideoLibrary:
         self.location = "."
         self.unavailable = []
         try:
-            cached = json.loads(cache_path.read_text())
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
             if cached.get("root") == str(root):
                 for item in cached.get("files", []):
                     path = Path(item["path"])
@@ -186,7 +186,7 @@ class VideoLibrary:
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.cache_path.with_suffix(".tmp")
-            temporary.write_text(content)
+            temporary.write_text(content, encoding="utf-8")
             temporary.replace(self.cache_path)
         except OSError:
             log.warning("Could not save video library cache", exc_info=True)

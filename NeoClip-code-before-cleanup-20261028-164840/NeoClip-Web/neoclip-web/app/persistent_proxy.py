@@ -51,7 +51,7 @@ class PersistentProxyManager(VodProxyManager):
         self.closing = False
         for meta in sorted(self.root.glob("*/job.json")):
             try:
-                job = json.loads(meta.read_text())
+                job = json.loads(meta.read_text(encoding="utf-8"))
                 if (
                     not re.fullmatch(r"[a-f0-9]{32}", job["id"])
                     or job["id"] != meta.parent.name
