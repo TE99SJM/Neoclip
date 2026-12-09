@@ -157,3 +157,25 @@ The test app now waits for the full continuous proxy before attaching Safari's n
 The completed playlist uses FFmpeg's actual section durations instead of estimated container durations. Audio is padded or trimmed to the picture's length, avoiding an endless retry when track lengths differ. Lock/wake or network-error recovery first reconnects to the existing cached job without reopening the NAS source. Shared queues, layout, pull refresh, rename and the fixed 14-day retention remain intact.
 
 This update is for `neoclip-240-test` / port 8001 only. Update the test checkout and recreate its container; do not rerun the production-promotion installer for this fix. See [the reproduction, acceptance checks and review](docs/PREVIEW_RELIABILITY_SPEC.md).
+
+## NeoClip V2.2.1 (branch `release/v2.2.1`, test server only)
+
+Adds current-video proxy priority, a managed proxy queue, a render queue that
+ignores video selection, unified diagnostics, an Audio Only clip button, and
+editable queued clips; removes the custom PiP button and speed panel. See
+[CHANGELOG_V2.2.1.md](CHANGELOG_V2.2.1.md), [the spec](docs/V2.2.1_SPEC.md) and
+[the test report](docs/V2.2.1_TEST_REPORT.md).
+
+Deploy to the test server (port 8001) only — production is not touched:
+
+```bash
+cd ~/neoclip-test-server/repo && git fetch origin release/v2.2.1
+python3 <(git show origin/release/v2.2.1:scripts/deploy_v221_test.py) inspect
+python3 <(git show origin/release/v2.2.1:scripts/deploy_v221_test.py) deploy --ref <commit>
+# undo:
+python3 <(git show origin/release/v2.2.1:scripts/deploy_v221_test.py) rollback
+```
+
+The test server shares production's clip queue. Production (2.1.4) does not
+know about audio-only clips and would render them as normal video, so render
+audio-only clips from the test server only.

@@ -22,7 +22,7 @@ class Element {
 }
 function setup(enabled){
  const main=new Element('main'),version=new Element('p');version.className='version';version.textContent='V2.2.0-playback.3';main.appendChild(version);
- const nodes={};for(const id of ['selectedFile','pipelineStatus','fileStatus','renderStatus','speedStatus']){nodes[id]=new Element('p');nodes[id].id=id;}
+ const nodes={};for(const id of ['selectedFile','pipelineStatus','fileStatus','renderStatus']){nodes[id]=new Element('p');nodes[id].id=id;}
  const all=node=>[node,...node.children.flatMap(all)];
  const document=target({documentElement:{dataset:{testDiagnostics:String(enabled)}},visibilityState:'visible',
   createElement:tag=>new Element(tag),querySelector:q=>q==='main'?main:q==='.version'?version:null,

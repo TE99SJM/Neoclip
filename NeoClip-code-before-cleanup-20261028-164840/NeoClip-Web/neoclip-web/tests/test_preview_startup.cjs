@@ -38,7 +38,7 @@ function setup() {
         ['    async function selectVideo','    async function watchProxyAndSwitch'],
         ['    function retryPreview()','    function resumePreviewRecovery'],
         ['    function editorSessionPayload()','    async function saveEditorSessionNow'],
-        ['    async function addClip()', '    function queueStateUrl()'],
+        ['    async function addClip(', '    function queueStateUrl()'],
     ]) {
         const start=html.indexOf(a), end=html.indexOf(b,start);
         assert.ok(start>=0 && end>start);

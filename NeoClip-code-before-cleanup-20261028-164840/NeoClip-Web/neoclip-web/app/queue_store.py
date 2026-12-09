@@ -65,6 +65,12 @@ def merge(base, local, latest):
         removed = before.keys() - after.keys()
         current[:] = [c for c in current if c["id"] not in removed]
         existing = {c["id"] for c in current}
+        # V2.2.1 clip editing: apply this writer's in-place edits by id, keeping
+        # queue position. An edit never resurrects a clip removed elsewhere.
+        for index, clip in enumerate(current):
+            edited = after.get(clip["id"])
+            if edited is not None and clip["id"] in before and before[clip["id"]] != edited:
+                current[index] = copy.deepcopy(edited)
         for key, clip in after.items():
             # A stale writer cannot resurrect a clip removed elsewhere.
             if key not in before and key not in existing:

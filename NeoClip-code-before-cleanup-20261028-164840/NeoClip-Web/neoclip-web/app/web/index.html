@@ -165,7 +165,7 @@
         .mark-controls {
             display: grid;
             margin-top: 8px;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 8px;
         }
 
@@ -270,7 +270,26 @@
         input, select { min-width: 0; max-width: 100%; }
         button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #83cfff; outline-offset: 2px; }
         button:disabled { opacity: .55; cursor: not-allowed; }
-        .speed-control select { width: 100%; min-height: 44px; font-size: 16px; }
+        .clip-open { all: unset; cursor: pointer; display: block; min-width: 0; border-radius: 6px; padding: 2px 4px; }
+        .clip-open:hover { background: #1d2833; }
+        .clip-open:focus-visible { outline: 3px solid #83cfff; }
+        .clip.locked .clip-open { cursor: not-allowed; }
+        .badge { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+                 font-size: 12px; font-weight: 600; background: #2d3f50; color: #e8f3ff; vertical-align: middle; }
+        .badge.audio { background: #4b3a12; color: #ffe7a8; }
+        .badge.locked { background: #5a2323; color: #ffd6d6; }
+        dialog.neoclip-dialog { max-width: min(480px, 94vw); width: 100%; border: 1px solid #536b7e;
+                 border-radius: 12px; background: #151c23; color: #eee; padding: 16px; box-sizing: border-box; }
+        dialog.neoclip-dialog::backdrop { background: rgba(0, 0, 0, .65); }
+        dialog.neoclip-dialog h2 { margin-top: 0; }
+        dialog.neoclip-dialog label { display: block; margin-top: 10px; font-size: 14px; color: #ccc; }
+        dialog.neoclip-dialog input { display: block; width: 100%; box-sizing: border-box; min-height: 40px; font-size: 16px; }
+        dialog.neoclip-dialog input[readonly] { opacity: .75; }
+        dialog.neoclip-dialog .mode-choice { display: flex; gap: 14px; margin-top: 6px; flex-wrap: wrap; }
+        dialog.neoclip-dialog .mode-choice label { display: flex; gap: 6px; align-items: center; margin: 0; color: #eee; }
+        dialog.neoclip-dialog .mode-choice input { width: auto; min-height: 0; }
+        dialog.neoclip-dialog .dialog-error { color: #ff9c9c; min-height: 1.2em; }
+        dialog.neoclip-dialog .grid-2 button { min-height: 44px; }
         .mark-controls button, .jump-controls button, .jump-controls input { min-height: 44px; }
         .jump-controls input { width: 100%; box-sizing: border-box; font-size: 16px; }
         .clock { font-variant-numeric: tabular-nums; }
@@ -300,7 +319,7 @@
 <body>
 <div id="pullRefreshStatus" class="pull-refresh-status hidden" role="status" aria-live="polite"></div>
 <main>
-    <p class="version">V2.2.0-playback.4</p>
+    <p class="version">V2.2.1</p>
 
     <section id="playerSection" class="hidden">
         <div id="videoStage" class="video-stage" aria-busy="false">
@@ -340,6 +359,7 @@
                 <button type="button" onclick="markIn()">Mark In</button>
                 <button type="button" onclick="markOut()">Mark Out</button>
                 <button type="button" onclick="addClip()">Add Clip</button>
+                <button type="button" id="audioOnlyButton" onclick="confirmAudioOnly()">Audio Only</button>
             </div>
             <p id="sourceClock" class="status clock" aria-live="off">00:00 / 00:00</p>
             <p id="markStatus" class="status">
@@ -384,32 +404,6 @@
             <p id="renderStatus" class="status">Idle</p>
         </div>
 
-        <div class="panel speed-control">
-            <label for="playbackSpeed">Playback speed</label>
-            <select id="playbackSpeed" aria-label="Playback speed">
-                <option value="1.0" selected>1.0x</option>
-                <option value="1.25">1.25x</option>
-                <option value="1.5">1.5x</option>
-                <option value="1.75">1.75x</option>
-                <option value="2.0">2.0x</option>
-                <option value="2.5">2.5x</option>
-                <option value="3.0">3.0x</option>
-                <option value="3.5">3.5x</option>
-                <option value="4.0">4.0x</option>
-                <option value="4.5">4.5x</option>
-                <option value="5.0">5.0x</option>
-            </select>
-            <p id="speedStatus" class="status" role="status" aria-live="polite"></p>
-        </div>
-
-        <button id="pipButton"
-                class="field"
-                type="button"
-                onclick="togglePictureInPicture()">
-            Picture in Picture
-        </button>
-        <p id="pipHelp" class="status">Start playback, then tap Picture in Picture. Availability depends on your browser and phone settings.</p>
-
         <div class="panel jump-controls">
             <label for="jumpTime">Go to time</label>
             <div class="grid-2">
@@ -437,6 +431,44 @@
         <p id="folderEmpty" class="status hidden" role="status">No videos found in this folder.</p>
         <div id="files"></div>
     </section>
+
+    <dialog id="audioOnlyDialog" class="neoclip-dialog" aria-labelledby="audioOnlyTitle">
+        <h2 id="audioOnlyTitle">Are you sure you want audio only?</h2>
+        <p class="status">The clip will be saved as an MP4 with the original audio and a solid black picture. It uses the current Mark In, Mark Out, and clip name.</p>
+        <p id="audioOnlySummary" class="status"></p>
+        <div class="grid-2">
+            <button type="button" id="audioOnlyConfirm">Confirm</button>
+            <button type="button" id="audioOnlyCancel">Cancel</button>
+        </div>
+    </dialog>
+
+    <dialog id="clipEditDialog" class="neoclip-dialog" aria-labelledby="clipEditTitle">
+        <form id="clipEditForm" method="dialog" novalidate>
+            <h2 id="clipEditTitle">Edit queued clip</h2>
+            <label for="editClipName">Clip name</label>
+            <input id="editClipName" maxlength="120" autocomplete="off">
+            <label for="editClipSource">Source video</label>
+            <input id="editClipSource" readonly aria-describedby="editSourceHelp">
+            <p id="editSourceHelp" class="status">The source is fixed for a queued clip. Remove it and add a new clip to use a different video.</p>
+            <div class="grid-2">
+                <div><label for="editClipIn">Mark In</label><input id="editClipIn" inputmode="decimal" autocomplete="off"></div>
+                <div><label for="editClipOut">Mark Out</label><input id="editClipOut" inputmode="decimal" autocomplete="off"></div>
+            </div>
+            <p id="editClipDuration" class="status clock" aria-live="polite"></p>
+            <label for="editClipOutput">Output destination</label>
+            <input id="editClipOutput" readonly value="Clips folder (set on the server)">
+            <span class="status">Output settings</span>
+            <div class="mode-choice" role="radiogroup" aria-label="Output settings">
+                <label><input type="radio" name="editClipMode" value="standard"> Standard video</label>
+                <label><input type="radio" name="editClipMode" value="audio"> Audio only</label>
+            </div>
+            <p id="editClipError" class="dialog-error" role="alert"></p>
+            <div class="grid-2">
+                <button type="submit" id="editClipSave">Save Changes</button>
+                <button type="button" id="editClipCancel">Cancel</button>
+            </div>
+        </form>
+    </dialog>
 </main>
 
 <script>
@@ -448,12 +480,12 @@
     }
 
     const video = document.getElementById("video");
-    const playbackSpeed = document.getElementById("playbackSpeed");
-    const playbackRates = new Set(Array.from(playbackSpeed.options, option => Number(option.value)));
+    // V2.2.1: the custom speed panel was removed. The browser's native speed
+    // menu is the only control; NeoClip only remembers that choice so a proxy
+    // reattachment (which resets playbackRate) does not undo it.
     let selectedPlaybackRate = 1;
 
     function applyPlaybackSpeed() {
-        const status = document.getElementById("speedStatus");
         try {
             // Safari forwards a playbackRate assignment to its native player
             // even when the value is unchanged. Repeated metadata events must
@@ -464,19 +496,12 @@
             if (video.playbackRate !== selectedPlaybackRate) {
                 video.playbackRate = selectedPlaybackRate;
             }
-            if (status.textContent) status.textContent = "";
-        } catch (error) {
-            status.textContent = "This browser could not apply that playback speed.";
+        } catch (_) {
+            // Unsupported rates are left to the browser's native player.
         }
     }
 
-    playbackSpeed.addEventListener("change", () => {
-        const rate = Number(playbackSpeed.value);
-        if (!playbackRates.has(rate)) return;
-        selectedPlaybackRate = rate;
-        applyPlaybackSpeed();
-    });
-    // Restore the selected speed only if a new attachment actually reset it.
+    // Restore the remembered speed only if a new attachment actually reset it.
     video.addEventListener("loadedmetadata", applyPlaybackSpeed);
     video.addEventListener("ratechange", () => {
         // Adopt native-menu choices so later metadata events cannot undo them.
@@ -485,8 +510,6 @@
         if (video.readyState < 2 || video.error || !Number.isFinite(rate) || rate <= 0 ||
                 (typeof restoringPlayhead !== 'undefined' && restoringPlayhead)) return;
         selectedPlaybackRate = rate;
-        const option = Array.from(playbackSpeed.options).find(item => Number(item.value) === rate);
-        if (option) playbackSpeed.value = option.value;
         if (video.defaultPlaybackRate !== rate) video.defaultPlaybackRate = rate;
     });
 
@@ -741,6 +764,7 @@
                 });
 
                 hls.loadSource(url);
+                globalThis.neoclipPlayerMark?.("proxy-attach", "hls.js");
                 const timelineOverrides = finiteProxy
                     ? attachFiniteProxyTimeline(hls, url, duration) : null;
                 if (!finiteProxy) hls.attachMedia(video);
@@ -790,6 +814,7 @@
                 // Safari/iOS native HLS, or a plain mp4 (the original file).
                 video.src = url;
                 video.load();
+                globalThis.neoclipPlayerMark?.("proxy-attach", "native");
             }
         });
     }
@@ -910,7 +935,10 @@
                 let message = `Request failed: ${response.status}`;
                 try {
                     const data = await response.json();
-                    message = data.detail || message;
+                    const detail = data.detail;
+                    message = Array.isArray(detail)
+                        ? detail.map(item => item.msg || String(item)).join("; ")
+                        : (detail || message);
                 } catch (_) {}
                 const error = new Error(message);
                 error.status = response.status;
@@ -1546,7 +1574,7 @@
                         })]);
                     } catch (error) {
                         if (error.name !== 'NotAllowedError') throw error;
-                        document.getElementById('pipHelp').textContent = 'Preview restored. Tap Play to continue.';
+                        document.getElementById('selectedFile').textContent = 'Preview restored. Tap Play to continue.';
                     } finally { clearTimeout(playTimeout); }
                 } else video.pause();
                 if (!valid()) return;
@@ -1619,7 +1647,7 @@
     }
 
     startPlaybackWatchdog();
-    window.installNeoClipPlayerDiagnostics?.(video, () => currentProxy?.id);
+    window.installNeoClipPlayerDiagnostics?.(video, () => currentProxy?.id, () => currentSourcePath);
 
     // Persist the final playhead/mark state during page teardown. The proxy is
     // intentionally left cached for the idle reaper so a short return can
@@ -1802,6 +1830,7 @@
 
     async function selectVideo(file, options = {}) {
         if (deletionBusy) return;
+        globalThis.neoclipPlayerMark?.("selection", String(file.path || "").slice(-150));
         // Queue every selection, including clicks while another preview opens.
         // The persisted server job continues if this page closes or moves on.
         void api("/api/proxy/queue", {
@@ -2001,8 +2030,8 @@
                 // Mobile autoplay rejection is NOT a proxy/seek failure.
                 try { await video.play(); } catch (error) {
                     if (error.name !== "NotAllowedError") throw error;
-                    document.getElementById("pipHelp").textContent =
-                        "Preview is ready. Tap Play, then Picture in Picture.";
+                    document.getElementById("selectedFile").textContent =
+                        "Preview is ready. Tap Play to start.";
                 }
             } else {
                 video.pause();
@@ -2024,7 +2053,6 @@
         clearPlayerLoading("proxy");
         clearMediaLoadingIfReady();
         updateSourceClock();
-        updatePictureInPictureButton();
 
         const streamLabel = status.build_status === "complete"
             ? "240p proxy ready"
@@ -2095,88 +2123,14 @@
         }
         if (video.paused) {
             return video.play().catch(error => {
-                document.getElementById("pipHelp").textContent = error.message;
+                document.getElementById("selectedFile").textContent = error.message;
             });
         }
         video.pause();
     }
 
-    function updatePictureInPictureButton() {
-        const button = document.getElementById("pipButton");
-        if (!button) return;
-
-        const webkitPiP =
-            video.webkitPresentationMode === "picture-in-picture";
-        const standardPiP = document.pictureInPictureElement === video;
-
-        button.textContent = webkitPiP || standardPiP
-            ? "Exit Picture in Picture"
-            : "Picture in Picture";
-        const standard = document.pictureInPictureEnabled &&
-            typeof video.requestPictureInPicture === "function";
-        const apple = typeof video.webkitSetPresentationMode === "function" &&
-            (typeof video.webkitSupportsPresentationMode !== "function" ||
-             video.webkitSupportsPresentationMode("picture-in-picture"));
-        button.disabled = video.readyState < 2 || !(standard || apple);
-        if (video.readyState >= 2 && !standard && !apple) {
-            document.getElementById("pipHelp").textContent =
-                "This browser does not expose PiP. Try your phone's native video controls or another supported browser. Use HTTPS for the installed web app.";
-        }
-    }
-
-    async function togglePictureInPicture() {
-        if (video.readyState === 0) {
-            alert("Choose a video and wait for it to load first.");
-            return;
-        }
-
-        try {
-            // iPhone/iPad Safari uses Apple's presentation-mode API.
-            if (typeof video.webkitSetPresentationMode === "function" &&
-                (typeof video.webkitSupportsPresentationMode !== "function" ||
-                 video.webkitSupportsPresentationMode("picture-in-picture"))) {
-                if (
-                    typeof video.webkitSupportsPresentationMode === "function" &&
-                    !video.webkitSupportsPresentationMode("picture-in-picture")
-                ) {
-                    throw new Error("This video cannot enter Picture in Picture.");
-                }
-
-                const nextMode =
-                    video.webkitPresentationMode === "picture-in-picture"
-                        ? "inline"
-                        : "picture-in-picture";
-
-                video.webkitSetPresentationMode(nextMode);
-                updatePictureInPictureButton();
-                return;
-            }
-
-            // Chrome, Edge, and browsers implementing the standard PiP API.
-            if (document.pictureInPictureElement === video) {
-                await document.exitPictureInPicture();
-            } else if (
-                document.pictureInPictureEnabled &&
-                typeof video.requestPictureInPicture === "function"
-            ) {
-                await video.requestPictureInPicture();
-            } else {
-                throw new Error("Picture in Picture is unavailable in this browser.");
-            }
-
-            updatePictureInPictureButton();
-        } catch (error) {
-            alert("Picture in Picture could not start: " + error.message);
-        }
-    }
-
-    video.addEventListener(
-        "webkitpresentationmodechanged",
-        updatePictureInPictureButton
-    );
-    video.addEventListener("enterpictureinpicture", updatePictureInPictureButton);
-    video.addEventListener("leavepictureinpicture", updatePictureInPictureButton);
-    video.addEventListener("loadeddata", updatePictureInPictureButton);
+    // PIP_REMOVED_V221: the custom Picture in Picture button was removed. The
+    // browser's own controls still offer native PiP where supported.
 
     function proxyContainsTime(status, target) {
         // Server-generated coverage, NOT the browser's transient MSE buffer.
@@ -2469,7 +2423,30 @@
             `OUT: ${formatTime(markOutSeconds)}`;
     }
 
-    async function addClip() {
+    function audioOnlyMarksError() {
+        if (markInSeconds === null || markOutSeconds === null) return "Set both IN and OUT first.";
+        if (markOutSeconds <= markInSeconds) return "OUT must be after IN.";
+        return "";
+    }
+
+    // Audio Only: confirm first; Cancel changes nothing (no request is sent).
+    function confirmAudioOnly() {
+        if (!editorSessionReady) return;
+        const problem = audioOnlyMarksError();
+        if (problem) { alert(problem); return; }
+        const dialog = document.getElementById("audioOnlyDialog");
+        const name = document.getElementById("clipName").value.trim();
+        document.getElementById("audioOnlySummary").textContent =
+            `${name || "Unnamed clip"}: ${formatTime(markInSeconds)} → ${formatTime(markOutSeconds)}`;
+        if (typeof dialog.showModal !== "function") {
+            if (confirm("Are you sure you want audio only?")) void addClip({audioOnly: true});
+            return;
+        }
+        dialog.showModal();
+        document.getElementById("audioOnlyCancel").focus();
+    }
+
+    async function addClip({audioOnly = false} = {}) {
         if (!editorSessionReady) return;
         if (markInSeconds === null || markOutSeconds === null) {
             alert("Set both IN and OUT first.");
@@ -2491,7 +2468,8 @@
                     path: currentSourcePath,
                     name,
                     start_s: markInSeconds,
-                    end_s: markOutSeconds
+                    end_s: markOutSeconds,
+                    audio_only: audioOnly
                 })
             });
 
@@ -2532,8 +2510,11 @@
     }
 
     let renderedQueueSignature = "";
+    let lastQueueData = null;
+    let renderLockedClipIds = new Set();
     function renderClipQueue(data) {
-        const signature = JSON.stringify([data.source_path, data.clips]);
+        lastQueueData = data;
+        const signature = JSON.stringify([data.source_path, data.clips, [...renderLockedClipIds]]);
         if (signature === renderedQueueSignature) return;
         renderedQueueSignature = signature;
         const list = document.getElementById("clipList");
@@ -2547,19 +2528,28 @@
         for (let i = 0; i < data.clips.length; i++) {
             const clip = data.clips[i];
             const row = document.createElement("div");
-            row.className = "clip";
+            const locked = renderLockedClipIds.has(clip.id);
+            row.className = "clip" + (locked ? " locked" : "");
 
             row.innerHTML =
-                `<div>` +
-                `<strong>${i + 1}. ${escapeHtml(clip.name)}</strong><br>` +
-                `<span class="status">${formatTime(clip.start_s)} → ` +
-                `${formatTime(clip.end_s)}</span>` +
-                `</div>` +
-                `<button type="button">Remove</button>`;
-            row.querySelector("button").onclick = () => removeClip(i, clip.id);
+                `<button type="button" class="clip-open" aria-label="Edit clip ${i + 1}">` +
+                `<strong>${i + 1}. ${escapeHtml(clip.name)}</strong>` +
+                (clip.audio_only ? `<span class="badge audio">Audio only</span>` : "") +
+                (locked ? `<span class="badge locked">Rendering — locked</span>` : "") +
+                `<br><span class="status">${formatTime(clip.start_s)} → ` +
+                `${formatTime(clip.end_s)} · ${formatDuration(clip.end_s - clip.start_s)}</span>` +
+                `</button>` +
+                `<button type="button" class="clip-remove"${locked ? " disabled" : ""}>Remove</button>`;
+            row.querySelector(".clip-open").onclick = () => openClipEditor(clip, data.source_path);
+            row.querySelector(".clip-remove").onclick = () => removeClip(i, clip.id);
 
             list.appendChild(row);
         }
+    }
+
+    function formatDuration(seconds) {
+        const value = Number(seconds);
+        return Number.isFinite(value) && value > 0 ? `${value.toFixed(3)}\u00a0s` : "—";
     }
 
     async function startRender() {
@@ -2568,11 +2558,15 @@
             || "neoclip_output";
 
         try {
-            await api("/api/render", {
+            const result = await api("/api/render", {
                 method: "POST",
                 headers: {"Content-Type": "application/json"},
                 body: JSON.stringify({mode, prefix, path: currentSourcePath})
             });
+            if (result.queued) {
+                document.getElementById("renderStatus").textContent =
+                    `Render queued (position ${result.position}). It starts when the current render finishes.`;
+            }
         } catch (error) {
             alert(error.message);
         }
@@ -2594,13 +2588,23 @@
                 }
             }
             document.getElementById("progress").value = data.progress;
+            const locked = new Set(data.active ? (data.clip_ids || []) : []);
+            if ([...locked].join() !== [...renderLockedClipIds].join()) {
+                renderLockedClipIds = locked;
+                if (lastQueueData) renderClipQueue(lastQueueData);
+            }
+            const queued = data.queued || [];
+            const queuedText = queued.length
+                ? ` · ${queued.length} render${queued.length === 1 ? "" : "s"} queued: ` +
+                  queued.map(job => job.path.split("/").pop()).join(", ")
+                : "";
 
             document.getElementById("renderStatus").textContent =
                 data.error
                     ? `${data.message}: ${data.error}`
                     : `${data.message || data.status}` +
                       (data.current_file ? ` — ${data.current_file}` : "") +
-                      (data.pipeline ? ` · ${data.pipeline}` : "");
+                      (data.pipeline ? ` · ${data.pipeline}` : "") + queuedText;
 
             if (data.status === "done" && previousRenderStatus !== "done") {
                 await loadState();
@@ -2610,6 +2614,106 @@
         } catch (_) {}
 
         setTimeout(pollRender, 1000);
+    }
+
+    // Accepts seconds, mm:ss, hh:mm:ss, each with optional .fraction.
+    function parseClipTime(text) {
+        const value = String(text || "").trim();
+        if (!/^\d+(?::\d{1,2}){0,2}(?:\.\d+)?$/.test(value)) return null;
+        const parts = value.split(":");
+        if (parts.slice(1).some(part => Number(part) >= 60)) return null;
+        return parts.reduce((total, part) => total * 60 + Number(part), 0);
+    }
+
+    let editingClip = null;
+    function clipEditorValues() {
+        const name = document.getElementById("editClipName").value.trim();
+        const start = parseClipTime(document.getElementById("editClipIn").value);
+        const end = parseClipTime(document.getElementById("editClipOut").value);
+        const audioOnly = document.querySelector('input[name="editClipMode"][value="audio"]').checked;
+        let error = "";
+        if (start === null) error = "Mark In must be a time such as 75.5, 1:15.5 or 00:01:15.500.";
+        else if (end === null) error = "Mark Out must be a time such as 90, 1:30 or 00:01:30.000.";
+        else if (end <= start) error = "Mark Out must be after Mark In.";
+        else if (Number.isFinite(sourceDuration) && sourceDuration > 0 &&
+                 editingClip?.path === currentSourcePath && end > sourceDuration + .05)
+            error = `Mark Out is after the end of the video (${formatTime(sourceDuration)}).`;
+        else if (/[<>:"/\\|?*\u0000-\u001f]/.test(name))
+            error = 'Clip names cannot contain < > : " / \\ | ? * or control characters.';
+        return {name, start, end, audioOnly, error};
+    }
+    function updateClipEditorPreview() {
+        const values = clipEditorValues();
+        document.getElementById("editClipDuration").textContent =
+            values.start !== null && values.end !== null && values.end > values.start
+                ? `Duration: ${formatDuration(values.end - values.start)}` : "Duration: —";
+        document.getElementById("editClipError").textContent = values.error;
+        document.getElementById("editClipSave").disabled = Boolean(values.error);
+    }
+    function openClipEditor(clip, path) {
+        if (renderLockedClipIds.has(clip.id)) {
+            alert("This clip is rendering now and cannot be edited until the render finishes.");
+            return;
+        }
+        const dialog = document.getElementById("clipEditDialog");
+        if (typeof dialog.showModal !== "function") {
+            alert("This browser cannot show the clip editor.");
+            return;
+        }
+        editingClip = {id: clip.id, path: path || currentSourcePath};
+        document.getElementById("editClipName").value = clip.name || "";
+        document.getElementById("editClipSource").value = editingClip.path;
+        document.getElementById("editClipIn").value = formatTime(clip.start_s);
+        document.getElementById("editClipOut").value = formatTime(clip.end_s);
+        document.querySelector(`input[name="editClipMode"][value="${clip.audio_only ? "audio" : "standard"}"]`).checked = true;
+        updateClipEditorPreview();
+        dialog.showModal();
+        document.getElementById("editClipName").focus();
+    }
+    function closeClipEditor() {
+        editingClip = null;
+        document.getElementById("clipEditDialog").close();
+    }
+    // Dialog buttons are wired once at startup (see initializeEditor).
+    function wireClipDialogs() {
+        document.getElementById("audioOnlyConfirm").addEventListener("click", () => {
+            document.getElementById("audioOnlyDialog").close();
+            void addClip({audioOnly: true});
+        });
+        document.getElementById("audioOnlyCancel").addEventListener("click", () => {
+            document.getElementById("audioOnlyDialog").close();
+        });
+        for (const id of ["editClipName", "editClipIn", "editClipOut"]) {
+            document.getElementById(id).addEventListener("input", updateClipEditorPreview);
+        }
+        for (const input of document.querySelectorAll('input[name="editClipMode"]')) {
+            input.addEventListener("change", updateClipEditorPreview);
+        }
+        // Cancel (or Escape) closes without sending anything, so the clip is unchanged.
+        document.getElementById("editClipCancel").addEventListener("click", closeClipEditor);
+        document.getElementById("clipEditDialog").addEventListener("cancel", () => { editingClip = null; });
+        document.getElementById("clipEditForm").addEventListener("submit", async event => {
+            event.preventDefault();
+            const values = clipEditorValues();
+            if (values.error || !editingClip) { updateClipEditorPreview(); return; }
+            const save = document.getElementById("editClipSave");
+            save.disabled = true;
+            try {
+                await api(`/api/clips/${encodeURIComponent(editingClip.id)}`, {
+                    method: "PATCH",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({path: editingClip.path, name: values.name,
+                        start_s: values.start, end_s: values.end, audio_only: values.audioOnly}),
+                    timeoutMs: 15000,
+                });
+                closeClipEditor();
+                await loadState();
+                await loadFiles();
+            } catch (error) {
+                document.getElementById("editClipError").textContent = error.message;
+                save.disabled = false;
+            }
+        });
     }
 
     function formatTime(seconds) {
@@ -2639,7 +2743,7 @@
     }
 
     async function initializeEditor() {
-        updatePictureInPictureButton();
+        wireClipDialogs();
         if (!window.NEOCLIP_PREVIEW && "serviceWorker" in navigator && window.isSecureContext) {
             navigator.serviceWorker.register("/sw.js").catch(() => {});
         }

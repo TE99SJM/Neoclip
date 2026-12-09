@@ -19,6 +19,13 @@ from pydantic import BaseModel, Field
 
 from .continuous_proxy import ContinuousProxyManager
 from .deletion import VideoChangedError, fingerprint, remove_video
+from .diagnostics import (
+    Stopwatch,
+    diag,
+    resource_sample,
+    sample_while_busy,
+    storage_error,
+)
 from .gui_diagnostics import configure_gui_diagnostics, gui_diagnostics_enabled
 from .library import VideoLibrary
 from .library_scan import scan_directory
@@ -39,7 +46,15 @@ async def lifespan(app):
     library_index.start()
     proxies.reaper = asyncio.create_task(proxies.reap())
     proxies.start_background()
+    sampler = asyncio.create_task(sample_while_busy(
+        lambda: bool(proxies.running) or render_busy(),
+        {"data": DATA_ROOT, "exports": EXPORT_ROOT, "media": MEDIA_ROOT},
+        process_counts,
+    ))
+    diag.event("System", "NeoClip started", build=APP_BUILD,
+               pause_mode=proxies.pause_mode, max_suspended=proxies.max_suspended)
     yield
+    sampler.cancel()
     await proxies.close()
     await library_index.close()
     await video_metadata.close()
@@ -49,7 +64,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="NeoClip 240", lifespan=lifespan)
-APP_BUILD = "2.2.0-playback.4"
+APP_BUILD = "2.2.1"
 app.include_router(player_diagnostics_router(APP_BUILD))
 if origins := os.getenv("NEOCLIP_CORS_ORIGINS"):
     # Optional for a separate private preview frontend; disabled in Compose.
@@ -92,6 +107,15 @@ class ClipRequest(BaseModel):
     name: str = ""
     start_s: float = Field(ge=0, allow_inf_nan=False)
     end_s: float = Field(gt=0, allow_inf_nan=False)
+    audio_only: bool = False
+
+
+class ClipUpdateRequest(BaseModel):
+    path: str
+    name: str = Field(max_length=300)
+    start_s: float = Field(ge=0, allow_inf_nan=False)
+    end_s: float = Field(gt=0, allow_inf_nan=False)
+    audio_only: bool = False
 
 
 class RenderRequest(BaseModel):
@@ -122,7 +146,16 @@ render_state = {
     "message": "Idle",
     "current_file": "",
     "error": "",
+    "job_id": "",
+    "clip_ids": [],
 }
+# Pending render jobs (FIFO). Clips are snapshotted when each job starts.
+render_queue: list[dict] = []
+current_render: Optional[asyncio.Task] = None
+AUDIO_ONLY_SIZE = os.getenv("NEOCLIP_AUDIO_ONLY_SIZE", "1280x720")
+MIN_CLIP_SECONDS = 0.1
+RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                  *(f"LPT{i}" for i in range(1, 10))}
 
 media_change_lock = asyncio.Lock()
 deleting_paths = set()
@@ -137,6 +170,35 @@ def encoder_label(encoder: str) -> str:
         "h264_amf": "AMD AMF",
         "libx264": "CPU (libx264)",
     }.get(encoder, encoder)
+
+
+def render_busy() -> bool:
+    return render_task is not None and not render_task.done()
+
+
+def process_counts() -> dict:
+    return {
+        **proxies.process_counts(),
+        "render_active": 1 if render_process and render_process.returncode is None else 0,
+        "render_queued": len(render_queue),
+        "probe_processes": max(0, len(proxies.processes) - len(proxies.running)),
+    }
+
+
+def clip_name_error(value: str) -> str:
+    """Return a readable reason when a clip name cannot become a filename."""
+    name = value.strip()
+    if not name:
+        return "Enter a clip name."
+    if len(name) > 120:
+        return "Clip names can be at most 120 characters."
+    if re.search(r'[<>:"/\\|?*\x00-\x1F]', name):
+        return 'Clip names cannot contain < > : " / \\ | ? * or control characters.'
+    if name.endswith("."):
+        return "Clip names cannot end with a period."
+    if name.split(".")[0].upper() in RESERVED_NAMES:
+        return "That name is reserved by Windows. Choose another clip name."
+    return ""
 
 
 def sanitize_filename(value: str) -> str:
@@ -293,13 +355,6 @@ def render_lease():
         raise HTTPException(409, "A render or file change is running in the other NeoClip app. Wait for it to finish.") from exc
 
 
-async def shared_render(lease, *args):
-    try:
-        await render_job(*args)
-    finally:
-        lease.close()
-
-
 load_queue()
 
 
@@ -367,6 +422,9 @@ async def run_ffmpeg(
 
     process = render_process
     recent = []
+    logged_quarter = int(render_state.get("progress", 0)) // 25
+    diag.event("Render", "ffmpeg started", video=render_state.get("source_path"), job=render_state.get("job_id"), pid=process.pid,
+               file=render_state.get("current_file"))
     try:
         while True:
             line_bytes = await process.stdout.readline()
@@ -382,9 +440,18 @@ async def run_ffmpeg(
                     render_state["progress"] = min(
                         99, int(progress_start + fraction * progress_span)
                     )
+                    if render_state["progress"] // 25 > logged_quarter:
+                        logged_quarter = render_state["progress"] // 25
+                        diag.event("Render", "progress", video=render_state.get("source_path"),
+                                   job=render_state.get("job_id"),
+                                   progress_pct=render_state["progress"],
+                                   file=render_state.get("current_file"))
                 except ValueError:
                     pass
-        if await process.wait() != 0:
+        code = await process.wait()
+        diag.event("Render", "ffmpeg exited", video=render_state.get("source_path"), job=render_state.get("job_id"), pid=process.pid,
+                   exit_code=code, level=logging.WARNING if code else logging.INFO)
+        if code != 0:
             raise RuntimeError("FFmpeg failed: " + " | ".join(recent))
     finally:
         if process.returncode is None:
@@ -405,6 +472,7 @@ async def render_individual(
     progress_span: float,
     video_encoder: str,
     output_dir: Optional[Path] = None,
+    container: str = "mp4",
 ) -> list[Path]:
     output_dir = output_dir or EXPORT_ROOT / sanitize_filename(source.stem)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -418,7 +486,7 @@ async def render_individual(
         end_s = float(clip["end_s"])
         duration = end_s - start_s
         clip_name = sanitize_filename(str(clip.get("name") or f"clip_{index:03d}"))
-        output_path = output_dir / f"{prefix}_{index:03d}_{clip_name}.mp4"
+        output_path = output_dir / f"{prefix}_{index:03d}_{clip_name}.{container}"
 
         render_state["message"] = f"Rendering clip {index}/{len(clips)}"
         render_state["current_file"] = output_path.name
@@ -429,6 +497,19 @@ async def render_individual(
         )
 
         clip_progress_span = (duration / max(total_duration, 0.001)) * progress_span
+
+        if clip.get("audio_only"):
+            if not source_has_audio:
+                raise RuntimeError(
+                    f"Clip {index} ({clip_name}) is audio only, but this video has no audio track"
+                )
+            args = audio_only_args(source, start_s, duration)
+            args += ["-f", "mpegts"] if container == "ts" else ["-movflags", "+faststart"]
+            args += ["-progress", "pipe:1", "-nostats", str(output_path)]
+            await run_ffmpeg(args, duration, clip_start_progress, clip_progress_span)
+            completed_duration += duration
+            outputs.append(output_path)
+            continue
 
         before, after = pipeline_args(video_encoder, height=None)
         args = [
@@ -467,9 +548,8 @@ async def render_individual(
         else:
             args += ["-an"]
 
+        args += ["-f", "mpegts"] if container == "ts" else ["-movflags", "+faststart"]
         args += [
-            "-movflags",
-            "+faststart",
             "-progress",
             "pipe:1",
             "-nostats",
@@ -486,6 +566,63 @@ async def render_individual(
         completed_duration += duration
         outputs.append(output_path)
     return outputs
+
+
+def audio_only_args(source: Path, start_s: float, duration: float) -> list[str]:
+    """Black H.264 picture + the source's AAC audio for one clip segment.
+
+    libx264 encodes a black frame very cheaply, so this path leaves NVENC to
+    proxy generation. ``apad`` + ``-t`` keeps audio and video the same length.
+    """
+    return [
+        "-hide_banner", "-nostdin", "-y",
+        "-f", "lavfi", "-i", f"color=c=black:s={AUDIO_ONLY_SIZE}:r=30",
+        "-ss", str(start_s), "-i", str(source),
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-t", str(duration),
+        "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "30",
+        "-pix_fmt", "yuv420p", "-profile:v", "high", "-level:v", "4.0",
+        "-r", "30", "-g", "60", "-threads", str(THREADS),
+        "-af", "apad",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+    ]
+
+
+async def video_size(path: Path) -> tuple[int, int]:
+    from .proxies import capture
+
+    code, out, _ = await capture([
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(path),
+    ])
+    try:
+        # MPEG-TS reports the stream once per program: use the first line.
+        first = next(line for line in out.splitlines() if line.strip())
+        width, height = (int(v) for v in first.strip().strip("x").split("x")[:2])
+    except (StopIteration, ValueError):
+        width, height = 1280, 720
+    return max(2, width - width % 2), max(2, height - height % 2)
+
+
+def mixed_join_args(listing: Path, size: tuple[int, int], encoder: str, output: Path) -> list[str]:
+    """Join MPEG-TS parts with different picture formats using one re-encode.
+
+    TS parts carry their own SPS/PPS, so the decoder follows each part's
+    format; the scaler normalises every part to the reel's frame size.
+    """
+    width, height = size
+    vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+          f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p")
+    if encoder == "cpu":
+        video = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", str(THREADS)]
+    else:
+        video = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "19", "-b:v", "0"]
+    return [
+        "-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
+        "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf, *video,
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(output),
+    ]
 
 
 async def render_reel(
@@ -506,6 +643,8 @@ async def render_reel(
 
     # Render sequentially instead of opening N decoders/filter graphs at once.
     # Joining matched H.264/AAC intermediates requires no second video encode.
+    kinds = {bool(c.get("audio_only")) for c in clips}
+    mixed = len(kinds) > 1
     with tempfile.TemporaryDirectory(prefix="reel-", dir=EXPORT_ROOT) as temp:
         pieces = await render_individual(
             source,
@@ -513,14 +652,28 @@ async def render_reel(
             "part",
             source_has_audio,
             progress_start,
-            progress_span * 0.95,
+            progress_span * (0.8 if mixed else 0.95),
             video_encoder,
             Path(temp),
+            container="ts" if mixed else "mp4",
         )
         listing = Path(temp) / "concat.txt"
         listing.write_text(
             "".join("file '" + p.name.replace("'", "'\\''") + "'\n" for p in pieces)
         )
+        total_duration = sum(float(c["end_s"]) - float(c["start_s"]) for c in clips)
+        if mixed:
+            # Standard and audio-only parts differ in size/encoder: re-encode once.
+            first = next(i for i, c in enumerate(clips) if not c.get("audio_only"))
+            size = await video_size(pieces[first])
+            render_state["message"] = "Joining highlight reel (mixed standard and audio-only clips)"
+            await run_ffmpeg(
+                mixed_join_args(listing, size, video_encoder, output_path),
+                total_duration,
+                progress_start + progress_span * 0.8,
+                progress_span * 0.2,
+            )
+            return
         args = [
             "-hide_banner",
             "-nostdin",
@@ -542,7 +695,6 @@ async def render_reel(
             "-nostats",
             str(output_path),
         ]
-        total_duration = sum(float(c["end_s"]) - float(c["start_s"]) for c in clips)
         await run_ffmpeg(
             args,
             total_duration,
@@ -552,8 +704,10 @@ async def render_reel(
 
 
 async def render_job(
-    mode: str, prefix: str, rendered_source: str, clips: list[dict]
+    mode: str, prefix: str, rendered_source: str, clips: list[dict], job_id: str = ""
 ) -> None:
+    watch = Stopwatch()
+    job_id = job_id or uuid.uuid4().hex[:12]
     try:
         render_state.update(
             status="rendering",
@@ -563,7 +717,12 @@ async def render_job(
             error="",
             source_path=rendered_source,
             renamed_from="", renamed_to="", rename_warning="",
+            job_id=job_id, clip_ids=[c.get("id") for c in clips],
         )
+        diag.event("Render", "rendering started", video=rendered_source, job=job_id,
+                   mode=mode, clips=len(clips),
+                   audio_only_clips=sum(1 for c in clips if c.get("audio_only")),
+                   queued_after=len(render_queue))
 
         source = resolve_media_path(rendered_source)
         rendered_fingerprint = await asyncio.to_thread(fingerprint, source)
@@ -640,15 +799,21 @@ async def render_job(
                 # must not misreport that success or cause duplicate rendering.
                 warning = "Clips saved, but the source filename was not updated: " + str(getattr(exc, "detail", exc))
         render_state.update(status="done", progress=100, current_file="", error="",
-                            rename_warning=warning,
+                            rename_warning=warning, clip_ids=[],
                             message="Render complete" + (" — " + warning if warning else ""))
+        diag.event("Render", "rendering complete", video=rendered_source, job=job_id,
+                   duration_s=round(watch.ms / 1000, 2), clips=len(clips),
+                   pipeline=render_state.get("pipeline"), warning=warning)
 
     except asyncio.CancelledError:
         render_state.update(
             status="cancelled",
             message="Render cancelled",
             current_file="",
+            clip_ids=[],
         )
+        diag.event("Render", "rendering cancelled", video=rendered_source, job=job_id,
+                   duration_s=round(watch.ms / 1000, 2))
         raise
 
     except Exception as exc:  # noqa: BLE001 -- job boundary reports failures to the UI
@@ -657,7 +822,11 @@ async def render_job(
             message="Render failed",
             current_file="",
             error=str(exc),
+            clip_ids=[],
         )
+        diag.event("Render", "rendering failed", video=rendered_source, job=job_id,
+                   error=str(exc)[-400:], duration_s=round(watch.ms / 1000, 2),
+                   level=logging.WARNING)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -698,8 +867,28 @@ async def select_source(request: SourceRequest) -> dict:
         request.path = queue_store().resolve(request.path)
         if request.path in deleting_paths:
             raise HTTPException(409, "This video is being deleted")
+        diag.event("Selection", "video selected", video=request.path,
+                   resume_s=request.current_time)
+        if render_busy():
+            diag.event("Render", "rendering continues; source selection changed",
+                       video=render_state.get("source_path"), job=render_state.get("job_id"),
+                       selected=request.path)
         async with media_change_lock:
-            await asyncio.to_thread(resolve_media_path, request.path)
+            watch = Stopwatch()
+            try:
+                await asyncio.to_thread(resolve_media_path, request.path)
+            except OSError as error:
+                diag.event("Storage", "source access failed", video=request.path,
+                           duration_ms=watch.ms, error=storage_error(error),
+                           level=logging.WARNING)
+                raise
+            except HTTPException as error:
+                diag.event("Storage", "source not available", video=request.path,
+                           duration_ms=watch.ms, status=error.status_code)
+                raise
+            diag.event("Storage", "source access completed", video=request.path,
+                       duration_ms=watch.ms,
+                       level=logging.WARNING if watch.ms > 2000 else logging.INFO)
 
             state["source_path"] = request.path
             state["queues"].setdefault(request.path, [])
@@ -710,7 +899,11 @@ async def select_source(request: SourceRequest) -> dict:
                 if request.current_time is not None
                 else session["current_time"]
             )
+            watch = Stopwatch()
             proxy = await proxies.start(request.path, start)
+            diag.event("Selection", "preview prepared", video=request.path, job=proxy["id"],
+                       duration_ms=watch.ms, state=proxy.get("build_status"),
+                       position=proxy.get("queue_position"), pipeline=proxy.get("pipeline"))
             if start >= proxy["duration"] - 0.25:
                 start = 0
                 state["editor_sessions"][request.path]["current_time"] = 0
@@ -749,13 +942,18 @@ async def delete_media(request: SourceRequest) -> dict:
             source = await asyncio.to_thread(resolve_media_path, relative_path)
             expected = await asyncio.to_thread(fingerprint, source)
             async with video_metadata.pause(MEDIA_ROOT / relative_path), proxies.pause_path(relative_path):
+                removed = [j for j in render_queue if j["path"] == relative_path]
+                render_queue[:] = [j for j in render_queue if j["path"] != relative_path]
+                if removed:
+                    diag.event("Render", "queued render removed; source deleted",
+                               video=relative_path, count=len(removed))
+                task = (current_render if current_render is not None and not current_render.done()
+                        else render_task)
                 if (render_state.get("source_path") == relative_path
-                        and render_task is not None and not render_task.done()):
-                    task = render_task
+                        and task is not None and not task.done()):
                     task.cancel()
                     # FFmpeg's finally block closes the source before unlink.
                     await asyncio.gather(task, return_exceptions=True)
-                    render_task = None
 
                 with render_lease():
                     await remove_video(source, expected)
@@ -822,20 +1020,84 @@ async def add_clip(request: ClipRequest) -> dict:
 
     if request.end_s <= request.start_s:
         raise HTTPException(status_code=400, detail="OUT must be after IN")
+    if request.audio_only:
+        await require_audio(state["source_path"])
 
     clips = active_clips()
     name = request.name.strip() or f"clip_{len(clips) + 1:03d}"
 
-    clips.append(
-        {
-            "id": uuid.uuid4().hex,
-            "name": name,
-            "start_s": request.start_s,
-            "end_s": request.end_s,
-        }
-    )
+    clip = {
+        "id": uuid.uuid4().hex,
+        "name": name,
+        "start_s": request.start_s,
+        "end_s": request.end_s,
+    }
+    if request.audio_only:
+        clip["audio_only"] = True
+    clips.append(clip)
 
     save_queue()
+    diag.event("Queue", "clip added", video=state["source_path"], job=clip["id"][:12],
+               audio_only=request.audio_only,
+               duration_s=round(request.end_s - request.start_s, 3))
+    return state_response()
+
+
+async def require_audio(path: str) -> float:
+    source = await asyncio.to_thread(resolve_media_path, path)
+    duration, has_audio = await proxies.probe(source)
+    if not has_audio:
+        raise HTTPException(
+            400,
+            "This video has no audio track, so an audio-only clip cannot be created.",
+        )
+    return duration
+
+
+@app.patch("/api/clips/{clip_id}")
+async def update_clip(clip_id: str, request: ClipUpdateRequest) -> dict:
+    """Edit a queued clip in place; its ID and queue position are preserved."""
+    refresh_queue()
+    path = queue_store().resolve(request.path)
+    if path in deleting_paths:
+        raise HTTPException(409, "This video is being changed")
+    clips = state["queues"].get(path, [])
+    clip = next((c for c in clips if c.get("id") == clip_id), None)
+    if clip is None:
+        raise HTTPException(404, "This clip is no longer queued. It may have been rendered or removed.")
+    if render_busy() and clip_id in (render_state.get("clip_ids") or []):
+        raise HTTPException(409, "This clip is rendering now and cannot be edited until the render finishes.")
+    if error := clip_name_error(request.name):
+        raise HTTPException(400, error)
+    if request.end_s <= request.start_s:
+        raise HTTPException(400, "Mark Out must be after Mark In.")
+    if request.end_s - request.start_s < MIN_CLIP_SECONDS:
+        raise HTTPException(400, f"Clips must be at least {MIN_CLIP_SECONDS} seconds long.")
+    if request.audio_only:
+        duration = await require_audio(path)
+    else:
+        source = await asyncio.to_thread(resolve_media_path, path)
+        duration = (await proxies.probe(source))[0]
+    if request.end_s > duration + 0.05:
+        raise HTTPException(400, f"Mark Out is after the end of the video ({duration:.3f} s).")
+    # The probe awaited; re-read so a concurrent writer's changes are not lost.
+    refresh_queue()
+    clip = next((c for c in state["queues"].get(path, []) if c.get("id") == clip_id), None)
+    if clip is None:
+        raise HTTPException(404, "This clip is no longer queued. It may have been rendered or removed.")
+    if render_busy() and clip_id in (render_state.get("clip_ids") or []):
+        raise HTTPException(409, "This clip is rendering now and cannot be edited until the render finishes.")
+    before = dict(clip)
+    clip.update(name=request.name.strip(), start_s=request.start_s, end_s=request.end_s)
+    if request.audio_only:
+        clip["audio_only"] = True
+    else:
+        clip.pop("audio_only", None)
+    save_queue()
+    changed = sorted(k for k in {*before, *clip} if before.get(k) != clip.get(k))
+    diag.event("Queue", "clip edited", video=path, job=clip_id[:12], changed=",".join(changed))
+    if request.path != state["source_path"]:
+        return {**state_response(), "edited_clip": clip}
     return state_response()
 
 
@@ -873,6 +1135,47 @@ async def clear_clips(path: Optional[str] = None) -> dict:
     return state_response()
 
 
+async def wait_for_render_lease():
+    while True:
+        try:
+            return queue_store().acquire_render()
+        except BlockingIOError:
+            render_state.update(status="waiting", message="Waiting for the other NeoClip app to finish rendering")
+            await asyncio.sleep(5)
+
+
+async def render_runner(lease, job: dict) -> None:
+    """Run render jobs one at a time, independent of the selected video."""
+    global current_render
+    while job is not None:
+        try:
+            refresh_queue()
+            path = queue_store().resolve(job["path"])
+            clips = [dict(c) for c in state["queues"].get(path, [])]
+            if not clips:
+                diag.event("Render", "queued render skipped; no clips remain", video=path, job=job["id"])
+            else:
+                current_render = asyncio.create_task(
+                    render_job(job["mode"], job["prefix"], path, clips, job["id"]))
+                try:
+                    await current_render
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
+                    # Only this job was cancelled (cancel or source deletion).
+        finally:
+            lease.close()
+            current_render = None
+        job = render_queue.pop(0) if render_queue else None
+        if job is not None:
+            lease = await wait_for_render_lease()
+
+
+def queued_render_view() -> list[dict]:
+    return [{"id": j["id"], "path": j["path"], "mode": j["mode"], "position": i}
+            for i, j in enumerate(render_queue, start=1)]
+
+
 @app.post("/api/render")
 async def start_render(request: RenderRequest) -> dict:
     global render_task
@@ -880,9 +1183,6 @@ async def start_render(request: RenderRequest) -> dict:
 
     if state["source_path"] in deleting_paths:
         raise HTTPException(409, "This video is being deleted")
-
-    if render_task and not render_task.done():
-        raise HTTPException(status_code=409, detail="A render is already running")
 
     if not state["source_path"]:
         raise HTTPException(status_code=400, detail="Select a source video first")
@@ -892,44 +1192,102 @@ async def start_render(request: RenderRequest) -> dict:
 
     if request.mode not in {"individual", "reel", "both"}:
         raise HTTPException(400, "Invalid render mode")
+    job = {"id": uuid.uuid4().hex[:12], "path": state["source_path"], "mode": request.mode,
+           "prefix": request.prefix}
+    if render_busy():
+        if any(j["path"] == job["path"] for j in render_queue):
+            raise HTTPException(409, "A render for this video is already queued")
+        render_queue.append(job)
+        diag.event("Render", "render queued", video=job["path"], job=job["id"],
+                   position=len(render_queue), active=render_state.get("source_path"))
+        return {"started": False, "queued": True, "position": len(render_queue)}
     lease = render_lease()
     refresh_queue(request.path)
     if not active_clips():
         lease.close()
         raise HTTPException(400, "These clips were already processed or removed")
-    render_task = asyncio.create_task(
-        shared_render(lease,
-            request.mode,
-            request.prefix,
-            state["source_path"],
-            [dict(clip) for clip in active_clips()],
-        )
-    )
-
-    render_task.add_done_callback(lambda task: lease.close())
-    return {"started": True}
+    render_task = asyncio.create_task(render_runner(lease, job))
+    return {"started": True, "queued": False}
 
 
 @app.post("/api/render/cancel")
 async def cancel_render() -> dict:
     if render_state.get("status") == "finalizing":
         return {"cancelled": False, "message": "Clips are saved; finishing filename update"}
+    dropped = len(render_queue)
+    render_queue.clear()
     if render_process and render_process.returncode is None:
         try:
             render_process.kill()
         except ProcessLookupError:
             pass
 
-    if render_task and not render_task.done():
-        render_task.cancel()
-        await asyncio.gather(render_task, return_exceptions=True)
-
-    return {"cancelled": True}
+    if current_render and not current_render.done():
+        current_render.cancel()
+        await asyncio.gather(current_render, return_exceptions=True)
+    if dropped:
+        render_state["message"] = f"Render cancelled; {dropped} queued render(s) removed"
+    diag.event("Render", "cancel requested", queued_removed=dropped)
+    return {"cancelled": True, "queued_removed": dropped}
 
 
 @app.get("/api/render/status")
 async def get_render_status() -> dict:
-    return render_state
+    return {**render_state, "queued": queued_render_view(),
+            "active": render_busy()}
+
+
+@app.get("/api/diagnostics/events")
+async def diagnostic_events(since: int = 0, limit: int = 300,
+                            subsystem: Optional[str] = None) -> dict:
+    limit = max(1, min(limit, 1000))
+    return {"build": APP_BUILD, "sequence": diag.sequence,
+            "events": diag.since(since, limit, subsystem)}
+
+
+@app.get("/api/diagnostics/resources")
+async def diagnostic_resources() -> dict:
+    return {"build": APP_BUILD, **await resource_sample(
+        {"data": DATA_ROOT, "exports": EXPORT_ROOT, "media": MEDIA_ROOT}, process_counts())}
+
+
+QUIET_HTTP = {"/api/player/diagnostics", "/api/diagnostics/events"}
+
+
+class HttpDiagnostics:
+    """Pure ASGI timing wrapper: logs failed and slow API requests only."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not path.startswith("/api/") or path in QUIET_HTTP:
+            return await self.app(scope, receive, send)
+        watch = Stopwatch()
+        status = {"code": 0}
+
+        async def observed(message):
+            if message["type"] == "http.response.start":
+                status["code"] = message["status"]
+                code, slow = status["code"], watch.ms > 2000
+                failed = code >= 500 or (code >= 400 and code not in {404, 409, 410})
+                if failed or slow:
+                    diag.event("HTTP", "request failed" if failed else "slow response",
+                               method=scope.get("method"), path=path, status=code,
+                               duration_ms=watch.ms, coalesce=(path, code, failed),
+                               level=logging.WARNING if failed else logging.INFO)
+            await send(message)
+
+        try:
+            await self.app(scope, receive, observed)
+        except Exception as error:
+            diag.event("HTTP", "request raised", method=scope.get("method"), path=path,
+                       duration_ms=watch.ms, error=type(error).__name__, level=logging.WARNING)
+            raise
+
+
+app.add_middleware(HttpDiagnostics)
 
 
 @app.get("/api/status")
@@ -946,6 +1304,8 @@ async def status() -> dict:
         "build": APP_BUILD,
         "cpu_threads": THREADS,
         "active_proxy_processes": len(proxies.processes),
+        **process_counts(),
+        "proxy_pause_mode": proxies.pause_mode,
         "pip_note": "Browser/OS support required; open the app directly, not in an embedded frame",
     }
 

@@ -89,7 +89,7 @@
             if (proxyError && proxyError !== lastProxyError) record('Proxy error', proxyError, true);
             lastProxyError = proxyError;
             for (const [id, label] of [['selectedFile', 'Preview'], ['pipelineStatus', 'Pipeline'],
-                    ['renderStatus', 'Render'], ['fileStatus', 'Library'], ['speedStatus', 'Speed']]) {
+                    ['renderStatus', 'Render'], ['fileStatus', 'Library']]) {
                 const message = text(document.getElementById(id)?.textContent?.trim());
                 if (previousMessages.get(id) === message) continue;
                 previousMessages.set(id, message);
