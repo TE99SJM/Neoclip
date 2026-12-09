@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import time
@@ -16,7 +17,11 @@ from .proxies import choose_pipeline
 from .vod import SEGMENT_SECONDS, VodProxyManager
 
 log = logging.getLogger(__name__)
-RETENTION_SECONDS = 14 * 24 * 60 * 60
+try:
+    RETENTION_DAYS = min(365, max(1, int(os.getenv("NEOCLIP_PROXY_RETENTION_DAYS", "14"))))
+except ValueError:
+    RETENTION_DAYS = 14
+RETENTION_SECONDS = RETENTION_DAYS * 24 * 60 * 60
 
 
 class PersistentProxyManager(VodProxyManager):
@@ -50,7 +55,7 @@ class PersistentProxyManager(VodProxyManager):
                 if (
                     not re.fullmatch(r"[a-f0-9]{32}", job["id"])
                     or job["id"] != meta.parent.name
-                    or job["height"] != 240
+                    or job["height"] != self.height
                     or not isinstance(job["path"], str)
                     or not math.isfinite(job["expires_at"])
                 ):
@@ -70,7 +75,7 @@ class PersistentProxyManager(VodProxyManager):
                 if len(self.built[job["id"]]) < self.count(job):
                     job["build_status"] = "queued"
             except (OSError, ValueError, TypeError, KeyError):
-                log.warning("Could not restore 240p proxy %s", meta, exc_info=True)
+                log.warning("Could not restore proxy %s", meta, exc_info=True)
 
     @staticmethod
     def count(job):
@@ -92,11 +97,11 @@ class PersistentProxyManager(VodProxyManager):
         )
         view.update(
             progress=progress,
-            height=240,
+            height=self.height,
             message=(
-                "240p proxy ready"
+                f"{self.height}p proxy ready"
                 if job.get("build_status") == "complete"
-                else f"Building full 240p proxy: {progress}% — continues in background"
+                else f"Building full {self.height}p proxy: {progress}% — continues in background"
             ),
         )
         return view
@@ -132,7 +137,7 @@ class PersistentProxyManager(VodProxyManager):
                 id=uuid.uuid4().hex,
                 path=path,
                 signature=signature,
-                height=240,
+                height=self.height,
                 start_seconds=0,
                 resume_seconds=max(0, requested),
                 duration=0,
@@ -142,7 +147,7 @@ class PersistentProxyManager(VodProxyManager):
                 status="creating",
                 build_status="queued",
                 error="",
-                message="Preparing 240p proxy",
+                message=f"Preparing {self.height}p proxy",
                 created_at=now,
                 completed_at=None,
                 expires_at=now + RETENTION_SECONDS,
@@ -187,7 +192,7 @@ class PersistentProxyManager(VodProxyManager):
                     if job["resume_seconds"] < duration - 0.25
                     else 0
                 )
-                mode, label, failures = await choose_pipeline(source, start, height=240)
+                mode, label, failures = await choose_pipeline(source, start, height=self.height)
             job.update(
                 duration=duration,
                 audio=audio,

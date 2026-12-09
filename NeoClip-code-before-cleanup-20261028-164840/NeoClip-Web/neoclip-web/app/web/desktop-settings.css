@@ -1,0 +1,75 @@
+/* Windows app (Neoclip.exe) tab bar and Settings tab. Inactive on the server. */
+.desktop-tabs {
+    display: flex;
+    gap: 6px;
+    margin: 0 0 12px;
+    padding: 4px;
+    background: #1d1d1d;
+    border-radius: 10px;
+}
+.desktop-tabs button {
+    flex: 1;
+    min-height: 42px;
+    background: transparent;
+    color: #ccc;
+    font-weight: 600;
+}
+.desktop-tabs button[aria-selected="true"] { background: #2d4a61; color: #fff; }
+.desktop-tabs button:focus-visible { outline: 2px solid #83cfff; outline-offset: 2px; }
+
+.settings-view h2 { margin: 0 0 4px; font-size: 18px; }
+.settings-view .settings-intro { margin: 0 0 4px; color: #bbb; }
+.settings-view .panel { margin-top: 12px; }
+.settings-banner {
+    margin-top: 12px; padding: 12px; border-radius: 10px;
+    background: #1b3247; border: 1px solid #3f6f94; color: #e8f3ff;
+}
+.settings-banner.warn { background: #3b2d14; border-color: #8c6a2a; color: #ffe8bf; }
+.settings-banner.error { background: #3d1a1a; border-color: #8a2f2f; color: #ffd6d6; }
+.setting { margin-top: 12px; }
+.setting:first-of-type { margin-top: 6px; }
+.setting > label, .setting > .setting-label {
+    display: block; margin-bottom: 4px; font-size: 14px; font-weight: 600; color: #ddd;
+}
+.setting .help { margin: 4px 0 0; font-size: 13px; color: #9aa; line-height: 1.4; }
+.setting .error-text { margin: 4px 0 0; font-size: 13px; color: #ff9c9c; }
+.setting .error-text:empty { display: none; }
+.setting input[type="text"], .setting input[type="number"], .setting select {
+    width: 100%; min-height: 42px; font-size: 15px; background: #2a2a2a; color: #fff;
+    border: 1px solid #3a3a3a;
+}
+.setting input[aria-invalid="true"], .setting select[aria-invalid="true"] { border-color: #c94a4a; }
+.path-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; }
+.path-row button, .settings-actions button, .inline-actions button {
+    min-height: 42px; padding: 8px 14px; font-size: 14px; background: #333; color: #fff;
+}
+.path-row button:hover, .inline-actions button:hover { background: #444; }
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+.check-row { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; }
+.check-row input { width: 20px; height: 20px; min-height: 0; margin: 2px 0 0; flex: none; }
+.check-row label { font-size: 14px; color: #ddd; }
+.check-row .help { margin: 2px 0 0; font-size: 13px; color: #9aa; }
+.hw-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.hw-list li {
+    display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px;
+    background: #252525; border-radius: 8px; font-size: 14px;
+}
+.hw-list .ok { color: #8fe3a5; }
+.hw-list .no { color: #c9a0a0; text-align: right; overflow-wrap: anywhere; }
+.inline-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cache-list { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: #bbb; }
+.settings-actions {
+    position: sticky; bottom: 0; z-index: 3; display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: center; margin-top: 12px; padding: 12px; background: #1d1d1d;
+    border-top: 1px solid #333; border-radius: 10px;
+}
+.settings-actions .primary { background: #2f6f9f; font-weight: 700; }
+.settings-actions .primary:hover { background: #3a82b8; }
+.settings-actions .primary:disabled { background: #2a3a46; color: #9ab; cursor: default; }
+.settings-actions .save-state { flex: 1 1 200px; font-size: 13px; color: #bbb; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; color: #aaa; }
+@media (max-width: 640px) {
+    .settings-grid { grid-template-columns: 1fr; }
+    .path-row { grid-template-columns: 1fr 1fr; }
+    .path-row input { grid-column: 1 / -1; }
+}

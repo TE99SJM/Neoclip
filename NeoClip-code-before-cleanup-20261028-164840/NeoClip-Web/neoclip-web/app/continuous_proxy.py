@@ -6,7 +6,6 @@ import math
 import os
 import re
 import shutil
-import signal
 import time
 import uuid
 
@@ -15,7 +14,15 @@ from fastapi.responses import FileResponse, Response
 
 from .diagnostics import diag, storage_error
 from .persistent_proxy import PersistentProxyManager
-from .proxies import PIPELINES, THREADS, pipeline_args
+from .platform_compat import resume_process, suspend_process
+from .proxies import (
+    PIPELINES,
+    PROXY_AUDIO_KBPS,
+    PROXY_HEIGHT,
+    THREADS,
+    pipeline_args,
+    proxy_cache_suffix,
+)
 from .vod import SEGMENT_SECONDS, VodProxyManager
 
 log = logging.getLogger(__name__)
@@ -24,7 +31,9 @@ MAX_SUSPENDED = max(0, int(os.getenv("NEOCLIP_MAX_SUSPENDED_PROXIES", "2")))
 
 
 class ContinuousProxyManager(PersistentProxyManager):
-    cache_name = "240-continuous-v1"
+    height = PROXY_HEIGHT
+    cache_name = "240-continuous-v1" if PROXY_HEIGHT == 240 and not proxy_cache_suffix() \
+        else f"{PROXY_HEIGHT}-continuous-v1{proxy_cache_suffix()}"
     segment_wait_seconds = 20
     progress_timeout = 90
     startup_lead_seconds = 3 * SEGMENT_SECONDS
@@ -143,12 +152,12 @@ class ContinuousProxyManager(PersistentProxyManager):
         return "\n".join([*lines, ""])
 
     def continuous_command(self, job, source, directory):
-        before, after = pipeline_args(job["mode"], height=240)
+        before, after = pipeline_args(job["mode"], height=self.height)
         return [
             "ffmpeg", "-hide_banner", "-nostdin", "-y", "-loglevel", "error",
             "-progress", "pipe:1", "-nostats", "-filter_threads", str(THREADS),
             *before, "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?", *after,
-            "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "48000",
+            "-c:a", "aac", "-b:a", f"{PROXY_AUDIO_KBPS}k", "-ac", "2", "-ar", "48000",
             "-af", "apad", "-shortest",
             "-t", str(job["duration"]), "-f", "hls", "-hls_time", str(SEGMENT_SECONDS),
             "-hls_playlist_type", "event", "-hls_flags", "independent_segments+temp_file",
@@ -392,7 +401,7 @@ class ContinuousProxyManager(PersistentProxyManager):
             await self._defer(job, reason + "; suspension disabled")
             return
         try:
-            os.kill(process.pid, signal.SIGSTOP)
+            suspend_process(process.pid)
         except ProcessLookupError:
             return
         self.suspended.add(job["id"])
@@ -409,7 +418,7 @@ class ContinuousProxyManager(PersistentProxyManager):
             self.suspended.discard(job["id"])
             return
         try:
-            os.kill(process.pid, signal.SIGCONT)
+            resume_process(process.pid)
         except ProcessLookupError:
             pass
         self.suspended.discard(job["id"])
@@ -472,7 +481,7 @@ class ContinuousProxyManager(PersistentProxyManager):
                    error=job["error"][-300:], duration_s=round(wall, 2),
                    storage=storage_error(cause) if isinstance(cause, OSError) else None,
                    level=logging.WARNING)
-        log.warning("240p build will retry %s: %s", job["path"], job["error"])
+        log.warning(f"{self.height}p build will retry %s: %s", job["path"], job["error"])
 
     async def schedule_once(self):
         """One scheduling decision. Returns the job that should be encoding."""
@@ -552,9 +561,9 @@ class ContinuousProxyManager(PersistentProxyManager):
                     foreground=job["id"] == self.foreground_id,
                     paused=job["id"] in self.suspended)
         if job.get("build_status") == "paused":
-            view["message"] = f"240p proxy paused at {view.get('progress', 0)}% — another video has priority"
+            view["message"] = f"{self.height}p proxy paused at {view.get('progress', 0)}% — another video has priority"
         elif job.get("build_status") == "queued" and view["queue_position"] > 1:
-            view["message"] = f"240p proxy queued (position {view['queue_position']})"
+            view["message"] = f"{self.height}p proxy queued (position {view['queue_position']})"
         return view
 
     async def delete_path(self, path):

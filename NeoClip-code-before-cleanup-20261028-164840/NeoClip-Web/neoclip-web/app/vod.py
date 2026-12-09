@@ -21,6 +21,7 @@ from .proxies import (
     THREADS,
     ProxyManager,
     choose_pipeline,
+    fallback_for,
     pipeline_args,
 )
 
@@ -180,6 +181,14 @@ class VodProxyManager(ProxyManager):
                 "cuda_error",
                 "error while opening encoder",
                 "failed to initialise nvenc",
+                # Intel Quick Sync / AMD AMF device errors (Windows build).
+                "error initializing an internal mfx session",
+                "error creating a mfx session",
+                "mfx",
+                "qsv",
+                "amf",
+                "device creation failed",
+                "failed to create d3d11",
             )
         )
         if (
@@ -196,7 +205,7 @@ class VodProxyManager(ProxyManager):
             )
         ):
             return None
-        return {"cuda": "nvenc", "upload": "nvenc", "nvenc": "cpu"}.get(mode)
+        return fallback_for(mode)
 
     @staticmethod
     def record_failure(job, index, mode, detail):

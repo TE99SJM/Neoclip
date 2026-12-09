@@ -4,7 +4,6 @@ The lock lives beside the JSON, so mount its directory, never just the file.
 All disk operations are short synchronous transactions; no lock crosses await.
 """
 import copy
-import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +13,8 @@ import uuid
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+
+from .platform_compat import lock_file
 
 
 def document(value):
@@ -97,7 +98,7 @@ class QueueStore:
     def locked(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.mutex, open(str(self.path) + ".lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock_file(lock)
             yield
 
     def read(self):
@@ -177,7 +178,7 @@ class QueueStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock = open(str(self.path) + ".render.lock", "a")
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(lock, blocking=False)
         except BlockingIOError:
             lock.close()
             raise

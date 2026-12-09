@@ -1,4 +1,5 @@
 import asyncio
+import os
 import subprocess
 
 from app.metadata import VideoMetadata
@@ -101,8 +102,10 @@ def test_changes_during_probe_are_coalesced_and_old_duration_is_not_reused(tmp_p
         assert calls == 2
         result = metadata.enrich([entry(path)], tmp_path)[0]
         assert result["duration_seconds"] == 15
-        # Same size but changed mtime also invalidates the cache.
-        path.touch()
+        # Same size but changed mtime also invalidates the cache. Set the time
+        # explicitly: touch() can repeat the timestamp on coarse file clocks.
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
         assert metadata.enrich([entry(path)], tmp_path)[0]["duration_seconds"] is None
         await finish(metadata)
         assert calls == 3

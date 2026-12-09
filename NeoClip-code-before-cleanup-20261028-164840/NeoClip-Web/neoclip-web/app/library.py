@@ -3,11 +3,12 @@
 import asyncio
 import json
 import logging
-import sys
 import time
 from collections import deque
 from pathlib import Path
 from urllib.parse import quote
+
+from .platform_compat import helper_command
 
 log = logging.getLogger(__name__)
 
@@ -58,8 +59,7 @@ class VideoLibrary:
 
     async def _spawn(self, directory):
         return await asyncio.create_subprocess_exec(
-            sys.executable, "-u", str(Path(__file__).with_name("library_scan.py")),
-            str(self.root), directory,
+            *helper_command("library_scan", str(self.root), directory),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
 

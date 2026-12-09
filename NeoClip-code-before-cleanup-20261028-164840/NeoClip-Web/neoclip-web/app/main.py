@@ -30,9 +30,19 @@ from .gui_diagnostics import configure_gui_diagnostics, gui_diagnostics_enabled
 from .library import VideoLibrary
 from .library_scan import scan_directory
 from .metadata import VideoMetadata
+from .persistent_proxy import RETENTION_DAYS
 from .player_diagnostics import player_diagnostics_router
 from .preview_startup import preview_startup
-from .proxies import THREADS, choose_pipeline, pipeline_args
+from .proxies import (
+    PIPELINES,
+    PROXY_AUDIO_KBPS,
+    PROXY_HEIGHT,
+    PROXY_VIDEO_KBPS,
+    THREADS,
+    choose_pipeline,
+    pipeline_args,
+    video_codec_args,
+)
 from .queue_store import QueueStore
 from .renaming import MediaRenamer, clipped_name
 
@@ -63,7 +73,8 @@ async def lifespan(app):
         await asyncio.gather(render_task, return_exceptions=True)
 
 
-app = FastAPI(title="NeoClip 240", lifespan=lifespan)
+app = FastAPI(title="NeoClip" if os.getenv("NEOCLIP_DESKTOP") == "1" else "NeoClip 240",
+              lifespan=lifespan)
 APP_BUILD = "2.2.1"
 app.include_router(player_diagnostics_router(APP_BUILD))
 if origins := os.getenv("NEOCLIP_CORS_ORIGINS"):
@@ -82,13 +93,19 @@ DATA_ROOT = Path(os.getenv("DATA_ROOT", "/data")).resolve()
 WEB_ROOT = Path(__file__).parent / "web"
 QUEUE_FILE = Path(os.getenv("NEOCLIP_QUEUE_FILE", str(DATA_ROOT / "neoclip_queue.json")))
 PROXY_ROOT = DATA_ROOT / "proxies"
-PROXY_HEIGHT = 240
+DESKTOP = os.getenv("NEOCLIP_DESKTOP", "0") == "1"
+ALLOW_DELETE = os.getenv("NEOCLIP_ALLOW_DELETE", "1") != "0"
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".m4v", ".avi", ".webm"}
 
 DATA_ROOT.mkdir(parents=True, exist_ok=True)
-EXPORT_ROOT.mkdir(parents=True, exist_ok=True)
 PROXY_ROOT.mkdir(parents=True, exist_ok=True)
+try:
+    EXPORT_ROOT.mkdir(parents=True, exist_ok=True)
+except OSError:
+    # A missing drive/NAS must not stop the editor (or Windows Settings) from
+    # opening; rendering reports the problem when it needs the folder.
+    logging.getLogger(__name__).warning("Output folder is unavailable: %s", EXPORT_ROOT)
 
 
 class SourceRequest(BaseModel):
@@ -613,10 +630,7 @@ def mixed_join_args(listing: Path, size: tuple[int, int], encoder: str, output: 
     width, height = size
     vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
           f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p")
-    if encoder == "cpu":
-        video = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", str(THREADS)]
-    else:
-        video = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "19", "-b:v", "0"]
+    video = video_codec_args(encoder, None)
     return [
         "-hide_banner", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
         "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf, *video,
@@ -934,6 +948,8 @@ async def delete_media(request: SourceRequest) -> dict:
     global render_task
 
     relative_path = request.path
+    if not ALLOW_DELETE:
+        raise HTTPException(403, "Deleting source videos is turned off in Settings.")
     if relative_path in deleting_paths:
         raise HTTPException(409, "This video is already being deleted")
     deleting_paths.add(relative_path)
@@ -1309,3 +1325,28 @@ async def status() -> dict:
         "pip_note": "Browser/OS support required; open the app directly, not in an embedded frame",
     }
 
+
+
+@app.get("/api/desktop/info")
+async def desktop_info() -> dict:
+    """Facts the Windows app's editor and Settings tab display."""
+    return {
+        "desktop": DESKTOP,
+        "build": APP_BUILD,
+        "build_label": os.getenv("NEOCLIP_BUILD_LABEL", APP_BUILD),
+        "input_folder": str(MEDIA_ROOT),
+        "output_folder": str(EXPORT_ROOT),
+        "data_folder": str(DATA_ROOT),
+        "input_available": MEDIA_ROOT.is_dir(),
+        "output_available": EXPORT_ROOT.is_dir(),
+        "allow_delete": ALLOW_DELETE,
+        "proxy_height": PROXY_HEIGHT,
+        "proxy_video_kbps": PROXY_VIDEO_KBPS,
+        "proxy_audio_kbps": PROXY_AUDIO_KBPS,
+        "proxy_cache": proxies.cache_name,
+        "pipelines": [name for name, _ in PIPELINES],
+        "cpu_threads": THREADS,
+        "pause_mode": proxies.pause_mode,
+        "audio_only_size": AUDIO_ONLY_SIZE,
+        "proxy_retention_days": RETENTION_DAYS,
+    }

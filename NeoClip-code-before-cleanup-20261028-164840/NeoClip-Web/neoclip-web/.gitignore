@@ -1,0 +1,7 @@
+
+# Windows desktop build outputs
+ffmpeg-bin/
+build/
+dist/
+release/
+*.spec

@@ -22,12 +22,94 @@ RATE = max(1.0, float(os.getenv("PROXY_READRATE", "2")))
 IDLE_SECONDS = max(30, int(os.getenv("PROXY_IDLE_SECONDS", "120")))
 RETAIN_SECONDS = max(300, int(os.getenv("PROXY_CACHE_SECONDS", "86400")))
 REQUIRE_GPU = os.getenv("REQUIRE_FULL_GPU", "0") == "1"
-PIPELINES = [
+
+
+def _int_env(name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        value = default
+    return min(high, max(low, value))
+
+
+# Full-video preview (proxy) quality. 240p at 1000 kb/s is the V2.2.1 default;
+# the Windows Settings tab can choose another size and bit rate. Each quality
+# gets its own cache folder, so previews of different sizes are never mixed.
+PROXY_HEIGHTS = (240, 360, 480, 720, 1080)
+PROXY_HEIGHT = _int_env("NEOCLIP_PROXY_HEIGHT", 240, 144, 1080)
+if PROXY_HEIGHT not in PROXY_HEIGHTS:
+    PROXY_HEIGHT = 240
+DEFAULT_PROXY_KBPS = {240: 1000, 360: 1500, 480: 2500, 720: 4000, 1080: 8000}
+PROXY_VIDEO_KBPS = _int_env(
+    "NEOCLIP_PROXY_VIDEO_KBPS", DEFAULT_PROXY_KBPS[PROXY_HEIGHT], 200, 20000)
+PROXY_AUDIO_KBPS = _int_env("NEOCLIP_PROXY_AUDIO_KBPS", 96, 32, 320)
+
+
+def proxy_cache_suffix() -> str:
+    """Folder suffix for the current preview quality (empty for 240p defaults)."""
+    if (PROXY_HEIGHT, PROXY_VIDEO_KBPS, PROXY_AUDIO_KBPS) == (240, 1000, 96):
+        return ""
+    return f"-q{PROXY_HEIGHT}p-{PROXY_VIDEO_KBPS}k-a{PROXY_AUDIO_KBPS}k"
+
+
+ALL_PIPELINES = [
     ("cuda", "NVIDIA NVDEC + CUDA resize + NVENC"),
     ("upload", "CPU decode + CUDA resize + NVENC"),
     ("nvenc", "CPU decode/resize + NVENC"),
+    ("qsv", "CPU decode/resize + Intel Quick Sync"),
+    ("amf", "CPU decode/resize + AMD AMF"),
     ("cpu", "CPU decode/resize/encode (limited threads)"),
 ]
+
+
+def _enabled_pipelines():
+    """NEOCLIP_PIPELINES limits/orders the tried modes; CPU is always last."""
+    known = dict(ALL_PIPELINES)
+    raw = os.getenv("NEOCLIP_PIPELINES", "").strip()
+    if not raw:
+        # Server default stays exactly V2.2.1: NVIDIA paths, then CPU.
+        names = ["cuda", "upload", "nvenc", "cpu"]
+    else:
+        names = [n.strip().lower() for n in raw.split(",") if n.strip().lower() in known]
+    names = [n for n in dict.fromkeys(names) if n != "cpu"] + ["cpu"]
+    return [(n, known[n]) for n in names]
+
+
+PIPELINES = _enabled_pipelines()
+
+
+def fallback_for(mode: str) -> str | None:
+    """Next pipeline after a hardware failure (V2.2.1: cuda/upload -> nvenc -> cpu)."""
+    names = [n for n, _ in PIPELINES]
+    if mode == "cpu":
+        return None
+    if mode in {"cuda", "upload"} and "nvenc" in names:
+        return "nvenc"
+    if mode in names and names.index(mode) < len(names) - 1:
+        return names[names.index(mode) + 1]
+    return "cpu"
+
+
+def video_codec_args(mode: str, height: int | None) -> list[str]:
+    """Encoder options for software (or CUDA) frames in the given mode."""
+    proxy = height is not None
+    kbps = f"{PROXY_VIDEO_KBPS}k"
+    if mode == "cpu":
+        return ["-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "28" if proxy else "18", "-threads", str(THREADS)]
+    if mode == "qsv":
+        if proxy:
+            return ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", kbps]
+        return ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "20"]
+    if mode == "amf":
+        if proxy:
+            return ["-c:v", "h264_amf", "-usage", "lowlatency", "-quality", "speed",
+                    "-rc", "vbr_peak", "-b:v", kbps]
+        return ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp",
+                "-qp_i", "19", "-qp_p", "19"]
+    # CUDA-resident frames MUST NOT be forced to software -pix_fmt yuv420p.
+    return ["-c:v", "h264_nvenc", "-preset", "p1" if proxy else "p4", "-rc", "vbr",
+            "-cq", "28" if proxy else "19", "-b:v", "0"]
 
 
 def pipeline_args(
@@ -47,41 +129,17 @@ def pipeline_args(
         if height:
             vf += f",scale_cuda=-2:{height}:format=nv12"
     else:
-        vf = f"scale=-2:{height},format=yuv420p" if height else "format=yuv420p"
-    after = ["-vf", vf]
-    if mode == "cpu":
-        after += [
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "28" if height else "18",
-            "-threads",
-            str(THREADS),
-        ]
-    else:
-        # CUDA-resident frames MUST NOT be forced to software -pix_fmt yuv420p.
-        after += [
-            "-c:v",
-            "h264_nvenc",
-            "-preset",
-            "p1" if height else "p4",
-            "-rc",
-            "vbr",
-            "-cq",
-            "28" if height else "19",
-            "-b:v",
-            "0",
-        ]
+        pix = "nv12" if mode == "qsv" else "yuv420p"
+        vf = f"scale=-2:{height},format={pix}" if height else f"format={pix}"
+    after = ["-vf", vf, *video_codec_args(mode, height)]
     if height:
         after += [
             "-r",
             "30",
             "-maxrate",
-            "1000k",
+            f"{PROXY_VIDEO_KBPS}k",
             "-bufsize",
-            "2000k",
+            f"{PROXY_VIDEO_KBPS * 2}k",
             "-g",
             "60",
             "-keyint_min",
@@ -91,7 +149,11 @@ def pipeline_args(
             "-force_key_frames",
             "expr:gte(t,n_forced*2)",
         ]
-        after += ["-tune", "zerolatency" if mode == "cpu" else "ll", "-bf", "0"]
+        if mode == "cpu":
+            after += ["-tune", "zerolatency"]
+        elif mode in {"cuda", "upload", "nvenc"}:
+            after += ["-tune", "ll"]
+        after += ["-bf", "0"]
     return before, after
 
 

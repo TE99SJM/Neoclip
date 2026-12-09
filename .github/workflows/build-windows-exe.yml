@@ -1,0 +1,99 @@
+name: Build Neoclip.exe (Windows)
+on:
+  workflow_dispatch:
+  push:
+    branches: ["windows/**"]
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: NeoClip-code-before-cleanup-20261028-164840/NeoClip-Web/neoclip-web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-desktop.txt pytest httpx pyinstaller
+      - name: Download FFmpeg for Windows (bundled into the exe)
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          $out = Join-Path $env:RUNNER_TEMP 'ffmpeg'
+          try {
+            Invoke-WebRequest 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip
+          } catch {
+            Write-Host "gyan.dev unavailable, using BtbN build: $_"
+            Invoke-WebRequest 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' -OutFile $zip
+          }
+          Expand-Archive $zip -DestinationPath $out -Force
+          New-Item -ItemType Directory -Force ffmpeg-bin | Out-Null
+          foreach ($name in 'ffmpeg.exe', 'ffprobe.exe') {
+            $exe = Get-ChildItem $out -Recurse -Filter $name | Select-Object -First 1
+            if (-not $exe) { throw "$name missing from download" }
+            Copy-Item $exe.FullName ffmpeg-bin/
+          }
+          $license = Get-ChildItem $out -Recurse -Filter 'LICENSE*' | Select-Object -First 1
+          if ($license) { Copy-Item $license.FullName ffmpeg-bin/FFMPEG-LICENSE.txt }
+          ./ffmpeg-bin/ffmpeg.exe -hide_banner -version | Select-Object -First 1
+      - name: Desktop unit tests (Windows)
+        run: |
+          $env:PATH = "$PWD\ffmpeg-bin;$env:PATH"
+          python -m pytest -q -p no:cacheprovider tests/test_desktop_settings.py
+      - name: Full test suite (Windows, informational)
+        continue-on-error: true
+        run: |
+          $env:PATH = "$PWD\ffmpeg-bin;$env:PATH"
+          python -m pytest -q -p no:cacheprovider -rf 2>&1 | Tee-Object -FilePath pytest-windows.txt
+          if ($LASTEXITCODE -ne 0) { throw "pytest exit $LASTEXITCODE" }
+      - name: Build single-file Neoclip.exe
+        run: |
+          python -m PyInstaller --noconfirm --clean --windowed --onefile --name Neoclip `
+            --icon desktop/neoclip.ico --paths . `
+            --add-data "app/web;app/web" `
+            --add-binary "ffmpeg-bin/ffmpeg.exe;ffmpeg-bin" `
+            --add-binary "ffmpeg-bin/ffprobe.exe;ffmpeg-bin" `
+            --collect-all webview --collect-submodules uvicorn `
+            --collect-submodules app --collect-submodules desktop `
+            --hidden-import app.main desktop/launcher.py
+          if (!(Test-Path dist/Neoclip.exe)) { throw 'Neoclip.exe missing' }
+          "{0:N1} MB" -f ((Get-Item dist/Neoclip.exe).Length / 1MB)
+      - name: Self-test the built Neoclip.exe (engine, previews, clips, render)
+        run: |
+          $report = Join-Path $PWD 'selftest-report.txt'
+          $p = Start-Process -FilePath dist/Neoclip.exe -ArgumentList '--selftest', "`"$report`"" -PassThru
+          if (-not $p.WaitForExit(900000)) { $p.Kill(); throw 'Self-test timed out' }
+          if (Test-Path $report) { Get-Content $report } else { Write-Host 'No self-test report was written' }
+          if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
+      - name: Window self-test (Settings tab in WebView2)
+        continue-on-error: true
+        run: |
+          $report = Join-Path $PWD 'gui-selftest.json'
+          $env:NEOCLIP_HOME = Join-Path $env:RUNNER_TEMP 'neoclip-gui-home'
+          $p = Start-Process -FilePath dist/Neoclip.exe -ArgumentList '--gui-selftest', "`"$report`"" -PassThru
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); throw 'GUI self-test timed out' }
+          if (Test-Path $report) { Get-Content $report } else { Write-Host 'No GUI report was written' }
+          $log = Join-Path $env:NEOCLIP_HOME 'logs/neoclip.log'
+          if (Test-Path $log) { Get-Content $log -Tail 60 }
+          if ($p.ExitCode -ne 0) { throw "GUI self-test failed with exit code $($p.ExitCode)" }
+      - name: Collect release files
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          if (Test-Path dist/Neoclip.exe) { Copy-Item dist/Neoclip.exe release/ }
+          Copy-Item WINDOWS.md release/README-Windows.md
+          foreach ($f in 'selftest-report.txt', 'gui-selftest.json', 'pytest-windows.txt') { if (Test-Path $f) { Copy-Item $f release/ } }
+          Copy-Item app/web/vendor/hls.js-LICENSE.txt release/
+          if (Test-Path ffmpeg-bin/FFMPEG-LICENSE.txt) { Copy-Item ffmpeg-bin/FFMPEG-LICENSE.txt release/ }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Neoclip-Windows-v2.2.1
+          path: NeoClip-code-before-cleanup-20261028-164840/NeoClip-Web/neoclip-web/release/
+          retention-days: 30

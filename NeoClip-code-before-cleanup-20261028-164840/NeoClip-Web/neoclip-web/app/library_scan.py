@@ -48,11 +48,28 @@ def scan_directory(root, relative):
             }}
 
 
-if __name__ == "__main__":
+def _output():
+    # A windowed Neoclip.exe may start without sys.stdout even when the
+    # parent connected a pipe; write to the inherited handle directly.
+    if sys.stdout is not None:
+        return sys.stdout
+    return os.fdopen(1, "w", encoding="utf-8", newline="\n")
+
+
+def main(argv):
+    out = _output()
     try:
-        for record in scan_directory(Path(sys.argv[1]), sys.argv[2]):
-            print(json.dumps(record), flush=True)
-        print(json.dumps({"complete": True}), flush=True)
+        for record in scan_directory(Path(argv[0]), argv[1]):
+            out.write(json.dumps(record) + "\n")
+            out.flush()
+        out.write(json.dumps({"complete": True}) + "\n")
+        out.flush()
+        return 0
     except OSError:
-        print(json.dumps({"unavailable": sys.argv[2]}), flush=True)
-        sys.exit(1)
+        out.write(json.dumps({"unavailable": argv[1]}) + "\n")
+        out.flush()
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

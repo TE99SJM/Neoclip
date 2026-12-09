@@ -14,8 +14,11 @@
     <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="/static/icon-192.png">
 
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js"></script>
+    <!-- hls.js 1.7.4 is bundled so the Windows app works offline. -->
+    <script src="/static/vendor/hls.min.js"></script>
     <script src="/static/player-diagnostics.js"></script>
+    <link rel="stylesheet" href="/static/desktop-settings.css">
+    <script src="/static/desktop-settings.js" defer></script>
     <!-- test-gui-diagnostics -->
 
     <style>
@@ -480,6 +483,10 @@
     }
 
     const video = document.getElementById("video");
+    // Preview size/retention come from the server (Windows Settings can change
+    // them); 240p / 14 days remain the V2.2.1 server defaults.
+    function proxyLabel() { return `${window.NEOCLIP_PROXY_HEIGHT || 240}p`; }
+    function proxyRetentionDays() { return window.NEOCLIP_PROXY_RETENTION_DAYS || 14; }
     // V2.2.1: the custom speed panel was removed. The browser's native speed
     // menu is the only control; NeoClip only remembers that choice so a proxy
     // reattachment (which resets playbackRate) does not undo it.
@@ -613,8 +620,8 @@
     }
     function showPipeline(status) {
         const build = status.build_status === "complete"
-            ? "Full 240p proxy ready. Kept for 14 days after completion."
-            : `Building full 240p proxy: ${status.progress || 0}%. Continues in the background.`;
+            ? `Full ${proxyLabel()} proxy ready. Kept for ${proxyRetentionDays()} days after completion.`
+            : `Building full ${proxyLabel()} proxy: ${status.progress || 0}%. Continues in the background.`;
         document.getElementById("pipelineStatus").textContent =
             `${status.pipeline || "Preparing preview"}. ${build}` +
             (status.error ? ` Retrying: ${status.error}` : "");
@@ -1767,7 +1774,7 @@
         if (!currentSourcePath || deletionBusy || selectionBusy || !editorSessionReady) return;
         const pathToDelete = currentSourcePath;
         const name = pathToDelete.split("/").pop();
-        if (!window.confirm(`Delete "${name}"?\n\nThis permanently removes the source file and its 240p proxy.\nThis cannot be undone.`)) return;
+        if (!window.confirm(`Delete "${name}"?\n\nThis permanently removes the source file and its ${proxyLabel()} proxy.\nThis cannot be undone.`)) return;
 
         deletionBusy = true;
         const savedSession = editorSessionPayload();
@@ -1893,7 +1900,7 @@
         // Keep editing available while encoding from zero. Start playback
         // once the growing playlist has enough completed media ahead.
         document.getElementById("selectedFile").textContent =
-            `${file.path} — preparing 240p stream…`;
+            `${file.path} — preparing ${proxyLabel()} stream…`;
 
         // Kick off the player on a neutral source; watchProxyAndSwitch will
         // attach once a safe buffer is ready; the same playlist grows and ends.
@@ -1978,7 +1985,7 @@
                     pendingResumeSeconds > available
                         ? `${file.path} — resuming at ${formatClock(pendingResumeSeconds)}; ` +
                           `proxy built to ${formatClock(available)}`
-                        : `${file.path} — preparing 240p stream; ` +
+                        : `${file.path} — preparing ${proxyLabel()} stream; ` +
                           `built to ${formatClock(available)}`;
 
             } catch (error) {
@@ -2010,7 +2017,7 @@
         restoringPlayhead = true;
 
         document.getElementById("selectedFile").textContent =
-            `${file.path} — switching to 240p proxy…`;
+            `${file.path} — switching to ${proxyLabel()} proxy…`;
 
         try {
             proxyOffset = status.start_seconds;
@@ -2055,8 +2062,8 @@
         updateSourceClock();
 
         const streamLabel = status.build_status === "complete"
-            ? "240p proxy ready"
-            : "240p proxy streaming";
+            ? `${proxyLabel()} proxy ready`
+            : `${proxyLabel()} proxy streaming`;
         document.getElementById("selectedFile").textContent =
             resumeAt > 0
                 ? `${file.path} — resumed at ${formatClock(resumeAt)}; ${streamLabel}`
